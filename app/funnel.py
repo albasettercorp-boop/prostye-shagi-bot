@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 
 MAX_DELIVERY_ATTEMPTS = 5
 SALE_NOTE_DAYS = 7  # за сколько дней до sale_until дожимы получают строку «продажи до …»
+CONSENT_REPEAT_SEC = 60  # повторное «Получить файл» в течение минуты — двойное нажатие, самотест не дублируем
 
 # Событие «ответили человеку без ссылки на продукт» — по нему же считаем антиспам и /stats
 NO_LINK_EVENT = "no_link_reply"
@@ -111,6 +112,7 @@ class Funnel:
         self.tz = ZoneInfo(settings.timezone)
         self._tasks: set[asyncio.Task] = set()
         self._locks: dict[int, asyncio.Lock] = {}
+        self._consent_locks: dict[tuple[int, str], asyncio.Lock] = {}
 
     # ---------------------------------------------------------- utils
     def now(self) -> float:
@@ -132,6 +134,9 @@ class Funnel:
         """Дождаться фоновых задач (для тестов и корректной остановки)."""
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            # Python 3.12+: gather по уже завершённым задачам завершается сразу, не уступая цикл, и
+            # done-callback (discard) не успевает убрать задачу из _tasks — без этой строки вечный цикл.
+            await asyncio.sleep(0)
 
     def common(self, name: str, **fmt) -> str:
         base = dict(
@@ -140,6 +145,25 @@ class Funnel:
         )
         base.update(fmt)
         return self.catalog.common_text(name, **base)
+
+    def ptext(self, product: Product, name: str, **fmt) -> str:
+        """Текст продукта (welcome, pay_screen, thanks…). Кроме своих переменных в нём работают общие
+        {bot_name} {offer_url} {privacy_url} {support} и {title} {short} {price} — как обещает шапка
+        products.yaml. Раньше передавались только «свои», и, например, {offer_url} в pay_screen ломал
+        весь текст: покупатель видел «{price}» вместо цены."""
+        base = dict(
+            bot_name=self.catalog.bot_name, offer_url=self.s.offer_url, privacy_url=self.s.privacy_url,
+            support=self.s.support_contact or self.catalog.support or "—",
+            title=product.title, short=product.short, price=rub(product.price),
+        )
+        base.update(fmt)
+        return product.text(name, **base)
+
+    def user_seen(self, tg_id: int) -> None:
+        """Человек сам что-то прислал или нажал — значит, бот не заблокирован. Иначе флаг «заблокировал»
+        оставался после разблокировки (если человек не нажал /start), и напоминания ему молча не шли."""
+        if self.db.is_blocked(tg_id):
+            self.db.set_blocked(tg_id, False)
 
     async def notify_admins(self, text: str) -> None:
         for admin in self.s.admin_ids:
@@ -335,7 +359,8 @@ class Funnel:
         if key in owned:
             # Уже купил и снова перешёл по ссылке — сразу отдаём полный файл, без лишних шагов.
             self.db.log_event(tg_id, key, "start_owned", now)
-            await self._send_paid_file(tg_id, product)
+            if key not in await self._deliver_pending(tg_id):
+                await self._send_paid_file(tg_id, product)
             return
         if not product.is_on_sale(self.today()):
             await self._unavailable(tg_id, product, offer_menu=True)
@@ -346,7 +371,7 @@ class Funnel:
         if self.s.consent_mode == "click" and not (lead and lead["magnet_sent"]):
             await self.m.send_text(
                 tg_id,
-                (product.text("welcome") + "\n\n" + self.common("consent_text")).strip(),
+                (self.ptext(product, "welcome") + "\n\n" + self.common("consent_text")).strip(),
                 [[Button(self.common("btn_consent") or "Получить файл", callback=f"get:{key}")]],
             )
             return
@@ -357,11 +382,11 @@ class Funnel:
         прошёл sale_until — «продажи закрыты». Меню продуктов — только в режиме menu."""
         if not product.active:
             self.db.log_event(tg_id, product.key, "coming_soon", self.now())
-            text = (product.text("coming_soon", title=product.title)
+            text = (self.ptext(product, "coming_soon")
                     or self.common("coming_soon", title=product.title)
                     or DEFAULT_COMING_SOON.format(title=product.title))
         else:
-            text = product.text("sale_closed") or self.common("sale_closed", title=product.title)
+            text = self.ptext(product, "sale_closed") or self.common("sale_closed", title=product.title)
         res = await self.m.send_text(tg_id, text)
         self._send_result(tg_id, res)
         if offer_menu and self.catalog.start_mode == "menu":
@@ -381,6 +406,18 @@ class Funnel:
         self._send_result(tg_id, res)
         return res
 
+    async def _deliver_pending(self, tg_id: int) -> set[str]:
+        """Оплаченные, но ещё не выданные заказы человека (выдача идёт прямо сейчас или не удалась —
+        например, бот был заблокирован) выдаём целиком через deliver_order: «спасибо», файлы, напоминания,
+        уведомление админу. Отдельно файлы этих продуктов не шлём — иначе следом планировщик (или идущая
+        выдача) пришлёт их второй раз. Возвращает ключи продуктов этих заказов."""
+        keys: set[str] = set()
+        for o in self.db.paid_orders_of(tg_id):
+            if o.delivered_at is None:
+                keys.update(o.items)
+                await self.deliver_order(o.id)
+        return keys
+
     async def consent_given(self, tg_id: int, key: str) -> None:
         product = self.catalog.get(key)
         if not product:
@@ -388,13 +425,20 @@ class Funnel:
         if not product.is_on_sale(self.today()):
             await self._unavailable(tg_id, product)
             return
-        self.db.log_event(tg_id, key, "consent", self.now())
-        await self.send_magnet(tg_id, product, first_time=True, skip_welcome=True)
+        # aiogram обрабатывает апдейты параллельно: без замка двойное нажатие «Получить файл»
+        # отправляло самотест дважды. Нажатие позже минуты — человек просит файл снова, присылаем.
+        async with self._consent_locks.setdefault((tg_id, key), asyncio.Lock()):
+            lead = self.db.one("SELECT magnet_sent FROM leads WHERE tg_id=? AND product_key=?", (tg_id, key))
+            last = self.db.last_event_at(tg_id, "consent")
+            if lead and lead["magnet_sent"] and last is not None and self.now() - last < CONSENT_REPEAT_SEC:
+                return
+            self.db.log_event(tg_id, key, "consent", self.now())
+            await self.send_magnet(tg_id, product, first_time=True, skip_welcome=True)
 
     async def send_magnet(self, tg_id: int, product: Product, first_time: bool,
                           skip_welcome: bool = False) -> None:
         now = self.now()
-        text = "" if skip_welcome else product.text("welcome")
+        text = "" if skip_welcome else self.ptext(product, "welcome")
         if first_time and self.s.consent_mode == "notice" and (self.s.offer_url or self.s.privacy_url):
             notice = self.common("legal_notice")
             if notice:
@@ -471,7 +515,7 @@ class Funnel:
             await self._unavailable(tg_id, product)
             return
         self.db.log_event(tg_id, key, "pay_screen", self.now())
-        text = product.text("pay_screen", price=rub(product.price)) or self.common(
+        text = self.ptext(product, "pay_screen") or self.common(
             "pay_screen", title=product.title, price=rub(product.price))
         await self.m.send_text(tg_id, text, kb)
 
@@ -492,9 +536,10 @@ class Funnel:
             await self.show_entry(tg_id)
             return
         self.db.log_event(tg_id, None, "resend_files", self.now())
+        pending = await self._deliver_pending(tg_id)
         for k in keys:
             p = self.catalog.get(k)
-            if not p:
+            if not p or k in pending:
                 continue
             if await self._send_paid_file(tg_id, p) == BLOCKED:
                 return
@@ -556,7 +601,12 @@ class Funnel:
             first_attempt = order.delivery_attempts == 0
             main = self.catalog.get(order.product_key)
             title = main.title if main else order.product_key
-            ok, error, missing = await self._send_purchase(order)
+            try:
+                ok, error, missing = await self._send_purchase(order)
+            except Exception as e:  # noqa: BLE001 — иначе заказ повторялся бы каждый проход планировщика
+                # («Спасибо» снова и снова), без счётчика попыток и без уведомления админу
+                log.exception("Сбой выдачи заказа %s", order_id)
+                ok, error, missing = False, f"сбой отправки: {e!r}"[:300], []
             user = self.db.get_user(order.tg_id)
             uname = f"@{user['username']}" if user and user["username"] else "без username"
             kind_ru = {"single": "продукт", "bundle": "ПАКЕТ", "upsell": "РАЗОВОЕ ПРЕДЛОЖЕНИЕ"}.get(order.kind, order.kind)
@@ -575,6 +625,12 @@ class Funnel:
                 if missing:
                     status = (f"ПЛАТНОГО ФАЙЛА НЕТ: {'; '.join(missing)}. Покупатель получил «оплата получена, "
                               f"файл готовим». Положите файл — человек получит его по /files")
+                # доп. файлы (телефон, обои) раньше пропускались молча: покупатель не получал файл, админ не знал
+                extra_missing = [str(x.path) for k in order.items if (p := self.catalog.get(k)) and p.paid.exists
+                                 for x in p.paid_extra if not x.exists]
+                if extra_missing:
+                    status += (f". НЕТ ДОП. ФАЙЛА: {'; '.join(extra_missing)} — покупатель получил остальные; "
+                               f"положите файл — человек получит его по /files")
                 await self.notify_admins(
                     f"Оплата{test}: {rub(order.amount)} — {kind_ru}: {items_ru}\n"
                     f"Заказ #{order.id}, пользователь {order.tg_id} ({uname}), {status}.")
@@ -606,9 +662,9 @@ class Funnel:
 
         if ready or not products:
             if len(ready) > 1:
-                text = (main.text("thanks_bundle") if main else "") or self.common("thanks_bundle")
+                text = (self.ptext(main, "thanks_bundle") if main else "") or self.common("thanks_bundle")
             elif ready:
-                text = ready[0].text("thanks") or self.common("thanks")
+                text = self.ptext(ready[0], "thanks") or self.common("thanks")
             else:  # продукта уже нет в каталоге — просто благодарим
                 text = self.common("thanks")
             res = await self.m.send_text(order.tg_id, text or "Спасибо за покупку!")

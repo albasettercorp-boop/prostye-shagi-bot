@@ -6,10 +6,12 @@ import logging
 
 from aiogram import Bot
 from aiogram.exceptions import (
+    TelegramAPIError,
     TelegramBadRequest,
     TelegramForbiddenError,
     TelegramNetworkError,
     TelegramRetryAfter,
+    TelegramServerError,
 )
 from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -49,12 +51,17 @@ class TelegramMessenger:
                 return BLOCKED, None
             except TelegramRetryAfter as e:
                 await asyncio.sleep(min(e.retry_after, 30) + 1)
-            except TelegramNetworkError:
+            except (TelegramNetworkError, TelegramServerError):  # сеть или 5xx у Telegram — подождать и повторить
                 await asyncio.sleep(2 * (attempt + 1))
             except TelegramBadRequest as e:
                 if "chat not found" in str(e).lower():
                     return BLOCKED, None
                 log.error("Telegram BadRequest для %s: %s", tg_id, e)
+                return ERROR, e
+            except (TelegramAPIError, OSError) as e:
+                # Прочие ответы Telegram и нечитаемый файл раньше вылетали исключением: выдача оплаченного
+                # заказа повторялась каждый проход планировщика («Спасибо» каждые 20 с), админ не узнавал.
+                log.error("Ошибка отправки для %s: %r", tg_id, e)
                 return ERROR, e
         return ERROR, None
 
@@ -67,7 +74,11 @@ class TelegramMessenger:
 
     async def send_file(self, tg_id: int, spec: FileSpec, caption: str = "",
                         keyboard: Keyboard | None = None) -> str:
-        st = spec.path.stat()
+        try:
+            st = spec.path.stat()
+        except OSError as e:  # файл удалили или заменяют прямо сейчас
+            log.error("Файл %s недоступен: %r", spec.path, e)
+            return ERROR
         key = str(spec.path)
         cached = self.db.get_file_id(key, st.st_size, st.st_mtime)
         markup = to_markup(keyboard)

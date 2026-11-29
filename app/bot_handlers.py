@@ -43,6 +43,15 @@ def build_router(funnel: Funnel) -> Router:
     r = Router(name="main")
     admins = set(funnel.s.admin_ids)
 
+    async def seen(handler, event, data):
+        """Любое сообщение или нажатие от человека снимает флаг «заблокировал бота»."""
+        if event.from_user:
+            funnel.user_seen(event.from_user.id)
+        return await handler(event, data)
+
+    r.message.outer_middleware(seen)
+    r.callback_query.outer_middleware(seen)
+
     @r.message(CommandStart())
     async def on_start(message: Message, command: CommandObject) -> None:
         u = message.from_user
