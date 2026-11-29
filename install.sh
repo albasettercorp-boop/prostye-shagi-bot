@@ -18,9 +18,11 @@ echo "==> Что сейчас слушает порты 80/443:"
 ss -ltnpH '( sport = :80 or sport = :443 )' || true
 
 echo "==> Останавливаю старый сайт (всё, что занимает 80/443, кроме Caddy)"
-for pid in $(ss -ltnpH '( sport = :80 or sport = :443 )' | grep -oP 'pid=\K[0-9]+' | sort -u); do
-  name=$(ps -o comm= -p "$pid" | tr -d ' ')
-  unit=$(ps -o unit= -p "$pid" | tr -d ' ')
+for pid in $(ss -ltnpH '( sport = :80 or sport = :443 )' | grep -oP 'pid=\K[0-9]+' | sort -u || true); do
+  # процесс мог уже завершиться вместе с остановленным сервисом — тогда пропускаем
+  name=$(ps -o comm= -p "$pid" 2>/dev/null | tr -d ' ' || true)
+  unit=$(ps -o unit= -p "$pid" 2>/dev/null | tr -d ' ' || true)
+  [ -z "$name" ] && continue
   echo "   PID $pid: $name ($unit)"
   [ "$name" = "caddy" ] && continue
   if [ "$name" = "docker-proxy" ] && command -v docker >/dev/null; then
