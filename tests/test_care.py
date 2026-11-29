@@ -74,6 +74,35 @@ async def test_planner_schedule_after_purchase(funnel, db):
     ]
 
 
+async def test_care_start_counts_days_from_start(funnel, db, clock):
+    """Купил в декабре — дни 3/7/14 считаются от 1 января, а не от покупки."""
+    funnel.catalog.get("plan2027").care_start = date(2027, 1, 1)
+    await buy(funnel, "s", "plan2027")  # 29.11.2026
+    assert scheduled(db) == [
+        ("plan2027", 0, "2027-01-03 12:00", "pending"),
+        ("plan2027", 1, "2027-01-07 12:00", "pending"),
+        ("plan2027", 2, "2027-01-14 12:00", "pending"),
+        ("plan2027", 3, "2027-01-19 12:00", "pending"),
+        ("plan2027", 4, "2027-02-02 12:00", "pending"),
+    ]
+    clock.ts = ts(2027, 1, 25, 15)  # купил после старта — считаем от покупки
+    await buy(funnel, "s", "plan2027", tg=222)
+    assert [d for _, _, d, _ in scheduled(db, tg=222)][:2] == ["2027-01-28 12:00", "2027-02-01 12:00"]
+
+
+async def test_extra_paid_files_delivered(funnel, messenger, tmp_path):
+    from app.config import FileSpec
+    p = funnel.catalog.get("plan2027")
+    tablet = tmp_path / "files" / "plan_tablet.pdf"
+    tablet.write_bytes(b"%PDF-1.4 test")
+    p.paid_extra = [FileSpec(tablet, "Планшет.pdf"), FileSpec(tmp_path / "files" / "нет.png", "Обои.png")]
+    await buy(funnel, "s", "plan2027")
+    assert messenger.files_to(U) == ["Планер.pdf", "Планшет.pdf"]  # отсутствующий доп. файл пропущен
+    messenger.clear()
+    await funnel.resend_files(U)
+    assert messenger.files_to(U) == ["Планер.pdf", "Планшет.pdf"]
+
+
 async def test_bundle_schedules_both_products(funnel, db):
     await buy(funnel, "b", "plan2027")
     keys = {k for k, *_ in scheduled(db)}
@@ -317,6 +346,12 @@ def test_shipped_config_matches_task():
     assert [(s.after_days, s.on_date, s.force) for s in plan.care] == [
         (3, None, False), (7, None, False), (14, None, False),
         (None, date(2027, 1, 19), True)]  # 29.11: Владимир оставил только дни риска
+    assert plan.care_start == date(2027, 1, 1)
+    assert [x.path.name for x in plan.paid_extra] == [
+        "paid_planer_2027_tablet.pdf", "paid_planer_2027_phone.pdf", "wallpaper_2027.png"]
+    plan_texts = " ".join([s.text for s in plan.care] + [f.text for f in plan.followups] + list(plan.texts.values()))
+    for bad in ("на год", "стр.", "чаще всего", "своя страница", "18 страниц"):
+        assert bad not in plan_texts, bad
     assert [s.after_days for s in mama.care] == [2, 5] and mama.release is not None
     assert [s.after_days for s in slogi.care] == [3, 7]
     assert cat.care_min_gap_hours == 72 and cat.care_quiet_hours == (21, 10)

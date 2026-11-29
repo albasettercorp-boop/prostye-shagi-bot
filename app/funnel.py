@@ -284,7 +284,7 @@ class Funnel:
     async def show_menu(self, tg_id: int) -> None:
         """Меню выбора продукта. Показывается только в режиме bot.start_mode: menu."""
         kb = self.menu_keyboard()
-        await self.m.send_text(tg_id, self.common("menu") or "Выберите, что вам интересно:", kb or None)
+        await self.m.send_text(tg_id, self.common("menu") or "Выбери, что тебе интересно:", kb or None)
 
     async def show_entry(self, tg_id: int, from_text: bool = False) -> None:
         """Человек пришёл без ссылки на продукт: /start без параметра, неизвестный параметр,
@@ -371,6 +371,11 @@ class Funnel:
         """Платный файл купленного продукта (или «файл готовим», если PDF ещё нет)."""
         if p.paid.exists:
             res = await self.m.send_file(tg_id, p.paid, p.paid.caption)
+            for extra in p.paid_extra:
+                if res != OK:
+                    break
+                if extra.exists:
+                    res = await self.m.send_file(tg_id, extra, extra.caption)
         else:
             res = await self.m.send_text(tg_id, self.common("file_missing_paid", title=p.title))
         self._send_result(tg_id, res)
@@ -610,9 +615,10 @@ class Funnel:
             if res != OK:
                 return fail(res)
         for p in ready:
-            res = await self.m.send_file(order.tg_id, p.paid, p.paid.caption)
-            if res != OK:
-                return fail(res)
+            for spec in [p.paid] + [x for x in p.paid_extra if x.exists]:
+                res = await self.m.send_file(order.tg_id, spec, spec.caption)
+                if res != OK:
+                    return fail(res)
         for p in missing:
             log.error("Нет платного файла %s для заказа %s", p.paid.path, order.id)
             res = await self.m.send_text(order.tg_id, self.common("file_missing_paid", title=p.title)
@@ -741,7 +747,7 @@ class Funnel:
         если она позже покупки хотя бы на сутки. Относительное напоминание, попавшее на день
         обязательного (force) датированного, не ставится — в этот день уже есть сообщение."""
         base = order.paid_at or self.now()
-        base_day = datetime.fromtimestamp(base, self.tz).date()
+        paid_day = datetime.fromtimestamp(base, self.tz).date()
         now = self.now()
         quiet = self.catalog.care_quiet_hours
         added = 0
@@ -750,6 +756,8 @@ class Funnel:
             if not p or not p.care or self.db.is_care_optout(order.tg_id, key):
                 continue
             plan: list[tuple[int, date, bool]] = []  # (шаг, день, обязательное)
+            # Купил раньше старта (например, в декабре) — дни считаются от старта: after_days=3 → 3-е число.
+            base_day = (p.care_start - timedelta(days=1)) if p.care_start and paid_day < p.care_start else paid_day
             for i, step in enumerate(p.care):
                 if step.on_date:
                     if self._at_send_time(step.on_date) < base + 24 * 3600:

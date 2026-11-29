@@ -317,6 +317,8 @@ class Product:
     lead_magnet: FileSpec | None
     paid: FileSpec
     texts: dict[str, str]
+    paid_extra: list[FileSpec] = field(default_factory=list)  # доп. файлы после основного (форматы, бонусы)
+    care_start: date | None = None  # день 1 отсчёта after_days, если куплено раньше этой даты
     followups: list[Followup] = field(default_factory=list)
     bundle: Bundle | None = None
     upsell: Upsell | None = None
@@ -487,6 +489,14 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
                 raise ConfigError(f"{where}: нет обязательного поля {req}")
         paid = _file(raw["paid"], f"{where}.paid", root)
         assert paid is not None
+        paid_extra = []
+        for j, ex in enumerate(raw["paid"].get("extra") or []):
+            spec = _file(ex, f"{where}.paid.extra[{j}]", root)
+            if spec:
+                paid_extra.append(spec)
+        care_start = raw.get("care_start")
+        if care_start:
+            care_start = _parse_date(care_start, f"{where}.care_start")
         bundle = None
         if raw.get("bundle"):
             b = raw["bundle"]
@@ -551,6 +561,8 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
             ),
             lead_magnet=_file(raw.get("lead_magnet"), f"{where}.lead_magnet", root),
             paid=paid,
+            paid_extra=paid_extra,
+            care_start=care_start or None,
             texts={str(k): str(v) for k, v in (raw.get("texts") or {}).items()},
             followups=followups,
             bundle=bundle,
@@ -639,7 +651,9 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
 def missing_files(catalog: Catalog) -> list[str]:
     out = []
     for p in catalog.products.values():
-        for label, spec in (("лид-магнит", p.lead_magnet), ("платный файл", p.paid)):
+        specs = [("лид-магнит", p.lead_magnet), ("платный файл", p.paid)]
+        specs += [("доп. платный файл", x) for x in p.paid_extra]
+        for label, spec in specs:
             if spec and not spec.exists:
                 out.append(f"{p.key}: {label} — нет файла {spec.path}")
     return out
