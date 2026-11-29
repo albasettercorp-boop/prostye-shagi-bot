@@ -215,8 +215,26 @@ class FileSpec:
 
 @dataclass
 class Followup:
-    delay_minutes: int
+    """Дожим до покупки. Ровно один из способов задать момент:
+    - delay_minutes: N        — через N минут после лид-магнита;
+    - day: N + at: "ЧЧ:ММ"    — на N-й календарный день после лид-магнита в это время;
+    - on_date: ГГГГ-ММ-ДД + at — в конкретную дату (только тем, кто взял лид-магнит
+      не позже чем за min_days_after_lead дней до неё, чтобы не наслаиваться на цепочку).
+    Тихие часы (QUIET_HOURS) соблюдаются всегда."""
     text: str
+    delay_minutes: int | None = None
+    day: int | None = None
+    at: tuple[int, int] | None = None
+    on_date: date | None = None
+    min_days_after_lead: int = 5
+
+    @property
+    def order_key(self) -> tuple[int, int]:
+        if self.on_date:
+            return 1, self.on_date.toordinal()
+        if self.day is not None and self.at:
+            return 0, self.day * 1440 + self.at[0] * 60 + self.at[1]
+        return 0, self.delay_minutes or 0
 
 
 @dataclass
@@ -393,6 +411,55 @@ def _file(raw: dict | None, where: str, root: Path) -> FileSpec | None:
     return FileSpec(path=p, filename=str(raw.get("filename") or p.name), caption=str(raw.get("caption") or ""))
 
 
+def _parse_followups(items: list, where: str, sale_until: date | None) -> list[Followup]:
+    followups: list[Followup] = []
+    for i, fu in enumerate(items):
+        w = f"{where}.followups[{i}]"
+        if not isinstance(fu, dict):
+            raise ConfigError(f"{w}: ожидается блок с полями")
+        text = str(fu.get("text") or "")
+        if not text.strip():
+            raise ConfigError(f"{w}: пустой text")
+        kinds = [k for k in ("delay_minutes", "day", "on_date") if fu.get(k) is not None]
+        if len(kinds) != 1:
+            raise ConfigError(f"{w}: нужно ровно одно из delay_minutes, day (+ at) или on_date (+ at)")
+        at = _parse_time(fu["at"], f"{w}.at") if fu.get("at") is not None else None
+        kind = kinds[0]
+        if kind == "delay_minutes":
+            delay = int(fu["delay_minutes"])
+            if delay <= 0:
+                raise ConfigError(f"{w}: delay_minutes должно быть > 0")
+            if at:
+                raise ConfigError(f"{w}: at не используется вместе с delay_minutes")
+            followups.append(Followup(text=text, delay_minutes=delay))
+        elif kind == "day":
+            day = int(fu["day"])
+            if day < 1:
+                raise ConfigError(f"{w}: day должно быть >= 1 (1 = завтра)")
+            if not at:
+                raise ConfigError(f"{w}: для day нужно время at: \"ЧЧ:ММ\"")
+            followups.append(Followup(text=text, day=day, at=at))
+        else:
+            d = _parse_date(fu["on_date"], f"{w}.on_date")
+            if not at:
+                raise ConfigError(f"{w}: для on_date нужно время at: \"ЧЧ:ММ\"")
+            min_days = int(fu.get("min_days_after_lead", 5))
+            if min_days < 1:
+                raise ConfigError(f"{w}: min_days_after_lead должно быть >= 1")
+            if sale_until and d > sale_until:
+                raise ConfigError(f"{w}: on_date {d} позже sale_until {sale_until} — продажи уже закрыты")
+            followups.append(Followup(text=text, on_date=d, at=at, min_days_after_lead=min_days))
+    followups.sort(key=lambda x: x.order_key)
+    last_day = max([f.day for f in followups if f.day] +
+                   [-(-f.delay_minutes // 1440) for f in followups if f.delay_minutes] + [0])
+    for f in followups:
+        if f.on_date and f.min_days_after_lead <= last_day:
+            log.warning(
+                "%s.followups: дата %s может прийти вместе с цепочкой (min_days_after_lead=%s, "
+                "последний дожим цепочки — на %s-й день)", where, f.on_date, f.min_days_after_lead, last_day)
+    return followups
+
+
 def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
     with open(path, encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
@@ -464,13 +531,7 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
                 raise ConfigError(f"{where}.release: пустой text")
             release = Release(text=str(r["text"]).strip(), send_file=bool(r.get("send_file", True)),
                               force=bool(r.get("force", True)))
-        followups = []
-        for i, fu in enumerate(raw.get("followups") or []):
-            delay = int(fu.get("delay_minutes", 0))
-            if delay <= 0:
-                raise ConfigError(f"{where}.followups[{i}]: delay_minutes должно быть > 0")
-            followups.append(Followup(delay_minutes=delay, text=str(fu.get("text") or "")))
-        followups.sort(key=lambda x: x.delay_minutes)
+        followups = _parse_followups(raw.get("followups") or [], where, sale_until)
 
         title = str(raw["title"])
         products[key] = Product(

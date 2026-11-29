@@ -23,6 +23,7 @@ from .db import DB, Order
 log = logging.getLogger(__name__)
 
 MAX_DELIVERY_ATTEMPTS = 5
+SALE_NOTE_DAYS = 7  # за сколько дней до sale_until дожимы получают строку «продажи до …»
 
 # ------------------------------------------------------------------ messenger
 
@@ -353,10 +354,43 @@ class Funnel:
         if first_time:
             self.schedule_followups(tg_id, product, now)
 
+    def _local_ts(self, d: date, at: tuple[int, int]) -> float:
+        return datetime(d.year, d.month, d.day, at[0], at[1], tzinfo=self.tz).timestamp()
+
+    def followup_due(self, fu, lead_ts: float) -> float | None:
+        """Момент дожима (до сдвига из тихих часов) или None, если этот шаг человеку не ставим."""
+        lead_day = datetime.fromtimestamp(lead_ts, self.tz).date()
+        if fu.on_date:
+            if (fu.on_date - lead_day).days < fu.min_days_after_lead:
+                return None  # дата слишком близко к лид-магниту или уже прошла — хватит цепочки
+            return self._local_ts(fu.on_date, fu.at)
+        if fu.day is not None:
+            return self._local_ts(lead_day + timedelta(days=fu.day), fu.at)
+        return lead_ts + fu.delay_minutes * 60
+
     def schedule_followups(self, tg_id: int, product: Product, now: float) -> None:
         for i, fu in enumerate(product.followups):
-            due = shift_out_of_quiet(now + fu.delay_minutes * 60, self.tz, self.s.quiet_hours)
+            due = self.followup_due(fu, now)
+            if due is None or due <= now:
+                continue
+            due = shift_out_of_quiet(due, self.tz, self.s.quiet_hours)
             self.db.schedule(tg_id, product.key, "followup", i, due, now)
+
+    def followup_text(self, product: Product, fu) -> str:
+        """Текст дожима. Если у сезонного продукта до конца продаж ≤ SALE_NOTE_DAYS дней,
+        добавляем строку о настоящем дедлайне (bot.texts.followup_sale_note) — если в самом
+        тексте уже нет {sale_until}."""
+        fmt = dict(title=product.title, short=product.short, price=rub(product.price), sale_until="")
+        days_left = None
+        if product.sale_until:
+            fmt["sale_until"] = product.sale_until.strftime("%d.%m")
+            days_left = (product.sale_until - self.today()).days
+        text = self._fmt(fu.text, fmt)
+        if days_left is not None and 0 <= days_left <= SALE_NOTE_DAYS and "{sale_until}" not in fu.text:
+            note = self.common("followup_sale_note", **fmt)
+            if note:
+                text = f"{text.rstrip()}\n\n{note}"
+        return text
 
     async def show_pay_screen(self, tg_id: int, key: str) -> None:
         product = self.catalog.get(key)
@@ -585,6 +619,12 @@ class Funnel:
         owned = self.db.owned_products(tg_id)
         if key in owned:
             return "skipped"
+        quiet = self.s.quiet_hours
+        if quiet and job["kind"] in ("followup", "upsell_reminder") and in_quiet(
+                datetime.fromtimestamp(now, self.tz).hour, quiet):
+            # планировщик мог проснуться ночью (перезапуск, простой) — ждём конца тихих часов
+            self.db.reschedule(job["id"], shift_out_of_quiet(now, self.tz, quiet))
+            return PENDING
         if job["kind"] == "followup":
             if not product.is_on_sale(self.today()) or job["step"] >= len(product.followups):
                 return "skipped"
@@ -593,7 +633,7 @@ class Funnel:
             if not kb:
                 return "skipped"
             kb.append([Button(self.common("btn_stop") or "Не напоминать", callback=f"stop:{key}")])
-            text = self._fmt(fu.text, dict(title=product.title, price=rub(product.price)))
+            text = self.followup_text(product, fu)
             res = await self.m.send_text(tg_id, text, kb)
             self._send_result(tg_id, res)
             if res == OK:
@@ -789,6 +829,17 @@ class Funnel:
                 f"  Оплаты: {paid} / {paid_w}, выручка: {rub(rev)} / {rub(rev_w)}",
                 f"  Конверсия лид → оплата: {conv}",
             ]
+            if p.followups:
+                sent = [cnt("SELECT COUNT(*) FROM events WHERE product_key=? AND event=?", (key, f"followup_{i}"))
+                        for i in range(len(p.followups))]
+                stops = cnt("SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND event='stop_reminders'",
+                            (key,))
+                after = cnt(
+                    f"SELECT COUNT(*) FROM orders o WHERE o.status='paid' AND o.product_key=?{test_filter} "
+                    "AND EXISTS (SELECT 1 FROM events e WHERE e.tg_id=o.tg_id AND e.product_key=o.product_key "
+                    "AND e.event LIKE 'followup_%' AND e.created_at<=o.paid_at)", (key,))
+                steps = ", ".join(f"№{i + 1} — {n}" for i, n in enumerate(sent))
+                lines.append(f"  Дожимы отправлено: {steps}; «Не напоминать»: {stops}; оплат после дожима: {after}")
 
         # доп. продажи
         b_rows = self.db.q(f"SELECT amount, base_amount, paid_at FROM orders WHERE status='paid' AND kind='bundle'{test_filter}")
