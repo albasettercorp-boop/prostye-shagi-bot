@@ -316,7 +316,7 @@ def test_shipped_config_matches_task():
     assert mama.code_word == "СТАРТ" and plan.code_word == "АНТИСЛИВ"
     assert [(s.after_days, s.on_date, s.force) for s in plan.care] == [
         (3, None, False), (7, None, False), (14, None, False),
-        (None, date(2027, 1, 19), True), (None, date(2027, 2, 2), False)]
+        (None, date(2027, 1, 19), True)]  # 29.11: Владимир оставил только дни риска
     assert [s.after_days for s in mama.care] == [2, 5] and mama.release is not None
     assert [s.after_days for s in slogi.care] == [3, 7]
     assert cat.care_min_gap_hours == 72 and cat.care_quiet_hours == (21, 10)
@@ -324,7 +324,8 @@ def test_shipped_config_matches_task():
     assert "{support}" in cat.common["help"]
     for p in cat.products.values():
         for step in p.care:
-            assert step.text.startswith("[ЧЕРНОВИК]")
+            if p.key != "plan2027":  # тексты планера уже не черновые
+                assert step.text.startswith("[ЧЕРНОВИК]")
             assert len(step.text.strip().splitlines()) <= 3
             assert "слил" not in step.text.lower()
 
