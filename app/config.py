@@ -35,6 +35,11 @@ RK_DESCRIPTION_MAX = 100
 
 HASH_ALGOS = ("md5", "ripemd160", "sha1", "sha256", "sha384", "sha512")
 
+# Как человек попадает к продукту (bot.start_mode в products.yaml):
+#   link — только по ссылке ?start=<ключ> (из автоответа или шапки профиля); меню продуктов не показывается
+#   menu — старый режим: /start без параметра показывает меню выбора продукта
+START_MODES = ("link", "menu")
+
 
 class ConfigError(Exception):
     pass
@@ -349,6 +354,8 @@ class Catalog:
     care_min_gap_hours: float = 72.0
     care_quiet_hours: tuple[int, int] | None = (21, 10)
     care_send_time: tuple[int, int] = (12, 0)
+    start_mode: str = "link"                # link | menu (см. START_MODES)
+    reply_cooldown_minutes: float = 10.0    # ответ на произвольный текст — не чаще раза в N минут на человека
 
     def by_code_word(self, text: str | None) -> Product | None:
         norm = normalize_word(text or "")
@@ -607,6 +614,15 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
     gap_days = float(care_cfg.get("min_gap_days", 3))
     if gap_days < 0:
         raise ConfigError("bot.care.min_gap_days не может быть отрицательным")
+    start_mode = str(bot.get("start_mode") or "link").strip().lower()
+    if start_mode not in START_MODES:
+        raise ConfigError(f"bot.start_mode: {' или '.join(START_MODES)}, сейчас: {start_mode!r}")
+    try:
+        cooldown = float(bot.get("reply_cooldown_minutes", 10))
+    except (TypeError, ValueError) as e:
+        raise ConfigError("bot.reply_cooldown_minutes должно быть числом") from e
+    if cooldown < 0:
+        raise ConfigError("bot.reply_cooldown_minutes не может быть отрицательным")
     return Catalog(
         bot_name=str(bot.get("name") or "Бот"),
         common={str(k): str(v) for k, v in (bot.get("texts") or {}).items()},
@@ -615,6 +631,8 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
         care_min_gap_hours=gap_days * 24,
         care_quiet_hours=_parse_quiet_hours(str(care_cfg.get("quiet_hours", "21-10"))),
         care_send_time=_parse_time(care_cfg.get("send_time", "12:00"), "bot.care.send_time"),
+        start_mode=start_mode,
+        reply_cooldown_minutes=cooldown,
     )
 
 

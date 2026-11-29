@@ -25,8 +25,11 @@ def check(settings, catalog) -> int:
     print(f"Бот: {catalog.bot_name}; продукты: {', '.join(catalog.products)}")
     print(f"Режим Robokassa: {'ТЕСТОВЫЙ (IsTest=1)' if settings.rk_is_test else 'БОЕВОЙ'}; "
           f"алгоритм подписи: {settings.rk_hash_algo}; Receipt: {'да' if settings.rk_send_receipt else 'нет'}")
-    for key in catalog.products:
-        print(f"  deep-link: https://t.me/{settings.bot_username or '<bot>'}?start={key}")
+    print(f"Вход: {'только по ссылке, без меню' if catalog.start_mode == 'link' else 'меню выбора продукта'} "
+          f"(bot.start_mode: {catalog.start_mode})")
+    for key, p in catalog.products.items():
+        mark = "" if p.active else "  [неактивен — отвечает «скоро будет»]"
+        print(f"  deep-link: https://t.me/{settings.bot_username or '<bot>'}?start={key}{mark}")
     for p in problems:
         print(f"[!] {p}")
     for f in files:

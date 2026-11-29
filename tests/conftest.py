@@ -40,6 +40,8 @@ bot:
     reminders_stopped: "Не напоминаю"
     file_missing_paid: "Файл готовим {title}"
     care_stopped: "Больше не напоминаю про {title}"
+    start_no_link: "Файлы по ссылке"
+    coming_soon: "Скоро {title}"
 products:
   mama:
     title: "Курс"

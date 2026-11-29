@@ -231,6 +231,11 @@ class DB:
             (tg_id, product_key, event, now),
         )
 
+    def last_event_at(self, tg_id: int, event: str) -> float | None:
+        """Когда у человека последний раз было событие (для антиспама ответов)."""
+        r = self.one("SELECT MAX(created_at) m FROM events WHERE tg_id=? AND event=?", (tg_id, event))
+        return r["m"] if r and r["m"] is not None else None
+
     # ------------------------------------------------------------ scheduled
     def schedule(self, tg_id: int, product_key: str, kind: str, step: int, due_at: float,
                  now: float, ref_id: int | None = None) -> bool:

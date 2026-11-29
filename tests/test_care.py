@@ -250,9 +250,15 @@ async def test_planner_sale_window(funnel, messenger, clock):
     messenger.clear()
     await funnel.start(222, None, None, "plan2027")
     msgs = messenger.to(222)
+    assert [m["text"] for m in msgs] == ["Закрыто Планер"]       # без меню и без кнопок (start_mode: link)
+    assert msgs[0]["kb"] == []
+    assert funnel.pay_keyboard(222, funnel.catalog.get("plan2027")) == []
+    funnel.catalog.start_mode = "menu"                           # в старом режиме — меню без планера
+    messenger.clear()
+    await funnel.start(333, None, None, "plan2027")
+    msgs = messenger.to(333)
     assert msgs[0]["text"] == "Закрыто Планер"
     assert [b.callback for row in msgs[1]["kb"] for b in row] == ["prod:mama", "prod:slogi"]
-    assert funnel.pay_keyboard(222, funnel.catalog.get("plan2027")) == []
 
 
 # ---------------------------------------------------------------- кодовые слова и поддержка
@@ -266,9 +272,12 @@ async def test_code_words(funnel, messenger, text, key):
     assert messenger.files_to(U) == [expected]
 
 
-async def test_other_text_shows_help(funnel, messenger):
+async def test_other_text_link_mode_and_menu_mode(funnel, messenger):
     await funnel.handle_text(U, None, None, "привет, а где файл?")
-    assert messenger.files_to(U) == [] and messenger.to(U)[-1]["text"].startswith("Помощь")
+    assert messenger.files_to(U) == [] and messenger.to(U)[-1]["text"] == "Файлы по ссылке"
+    funnel.catalog.start_mode = "menu"                           # в старом режиме — /help, как раньше
+    await funnel.handle_text(222, None, None, "привет, а где файл?")
+    assert messenger.files_to(222) == [] and messenger.to(222)[-1]["text"].startswith("Помощь")
 
 
 def test_duplicate_code_word_rejected(tmp_path):

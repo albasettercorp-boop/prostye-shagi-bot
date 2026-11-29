@@ -54,14 +54,16 @@ async def pay(funnel, kind_code: str, key: str, tg: int = U, offer_id: int = 0):
 # ---------------------------------------------------------------- вход и лид-магнит
 
 
-async def test_start_without_payload_shows_menu(funnel, messenger):
+async def test_start_without_payload_shows_menu_in_menu_mode(funnel, messenger):
+    funnel.catalog.start_mode = "menu"          # старый режим, выключен настройкой bot.start_mode
     await funnel.start(U, "anna", "Анна", None)
     msg = messenger.to(U)[-1]
     assert msg["text"] == "Меню"
     assert [b.callback for row in msg["kb"] for b in row] == ["prod:mama", "prod:plan2027", "prod:slogi"]
 
 
-async def test_start_unknown_payload_shows_menu(funnel, messenger):
+async def test_start_unknown_payload_shows_menu_in_menu_mode(funnel, messenger):
+    funnel.catalog.start_mode = "menu"
     await funnel.start(U, None, None, "zzz")
     assert messenger.to(U)[-1]["text"] == "Меню"
 

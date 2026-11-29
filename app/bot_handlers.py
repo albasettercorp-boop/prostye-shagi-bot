@@ -18,7 +18,7 @@ from .funnel import Funnel
 log = logging.getLogger(__name__)
 
 USER_COMMANDS = [
-    BotCommand(command="start", description="Начать / выбрать материал"),
+    BotCommand(command="start", description="Начать"),
     BotCommand(command="files", description="Получить купленные файлы ещё раз"),
     BotCommand(command="help", description="Помощь, оферта и контакты"),
 ]

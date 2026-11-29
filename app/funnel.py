@@ -25,6 +25,12 @@ log = logging.getLogger(__name__)
 MAX_DELIVERY_ATTEMPTS = 5
 SALE_NOTE_DAYS = 7  # за сколько дней до sale_until дожимы получают строку «продажи до …»
 
+# Событие «ответили человеку без ссылки на продукт» — по нему же считаем антиспам и /stats
+NO_LINK_EVENT = "no_link_reply"
+DEFAULT_NO_LINK = ("Привет! Бесплатные файлы приходят по ссылке из ролика или из шапки профиля — "
+                   "просто перейди по ней, и файл сразу будет здесь.")
+DEFAULT_COMING_SOON = "Скоро будет! «{title}» мы как раз доделываем — загляни сюда чуть позже."
+
 # ------------------------------------------------------------------ messenger
 
 
@@ -276,8 +282,36 @@ class Funnel:
 
     # ---------------------------------------------------------- bot entry points
     async def show_menu(self, tg_id: int) -> None:
+        """Меню выбора продукта. Показывается только в режиме bot.start_mode: menu."""
         kb = self.menu_keyboard()
         await self.m.send_text(tg_id, self.common("menu") or "Выберите, что вам интересно:", kb or None)
+
+    async def show_entry(self, tg_id: int, from_text: bool = False) -> None:
+        """Человек пришёл без ссылки на продукт: /start без параметра, неизвестный параметр,
+        /files без покупок или произвольный текст (from_text=True).
+
+        menu — как раньше: меню выбора продукта, на произвольный текст — /help.
+        link — одно короткое сообщение «файлы приходят по ссылке из ролика или из шапки профиля»,
+               без кнопок продуктов и без просьб что-то ввести. На произвольный текст — не чаще
+               раза в bot.reply_cooldown_minutes на человека, остальное молча игнорируем.
+               /start и /files отвечают всегда, но тоже отмечают время, чтобы следом за ними
+               то же сообщение не пришло второй раз."""
+        if self.catalog.start_mode == "menu":
+            if from_text:
+                await self.help(tg_id)
+            else:
+                await self.show_menu(tg_id)
+            return
+        now = self.now()
+        if from_text:
+            last = self.db.last_event_at(tg_id, NO_LINK_EVENT)
+            if last is not None and now - last < self.catalog.reply_cooldown_minutes * 60:
+                return
+        # Отмечаем до отправки: между проверкой и записью нет await, поэтому два сообщения,
+        # пришедшие одновременно, не получат два ответа.
+        self.db.log_event(tg_id, None, NO_LINK_EVENT, now)
+        res = await self.m.send_text(tg_id, self.common("start_no_link") or DEFAULT_NO_LINK)
+        self._send_result(tg_id, res)
 
     async def start(self, tg_id: int, username: str | None, first_name: str | None,
                     payload: str | None) -> None:
@@ -287,24 +321,24 @@ class Funnel:
         if payload and not product:
             self.db.log_event(tg_id, None, f"start_unknown:{payload[:64]}", now)
         if not product:
-            await self.show_menu(tg_id)
+            await self.show_entry(tg_id)
             return
         await self.open_product(tg_id, product.key)
 
     async def open_product(self, tg_id: int, key: str) -> None:
         product = self.catalog.get(key)
         if not product:
-            await self.show_menu(tg_id)
+            await self.show_entry(tg_id)
             return
         now = self.now()
         owned = self.db.owned_products(tg_id)
         if key in owned:
-            await self.m.send_text(tg_id, self.common("already_owned", title=product.title)
-                                   or f"«{product.title}» у вас уже есть. Повторно получить файл: /files")
+            # Уже купил и снова перешёл по ссылке — сразу отдаём полный файл, без лишних шагов.
+            self.db.log_event(tg_id, key, "start_owned", now)
+            await self._send_paid_file(tg_id, product)
             return
         if not product.is_on_sale(self.today()):
-            await self.m.send_text(tg_id, product.text("sale_closed") or self.common("sale_closed", title=product.title))
-            await self.show_menu(tg_id)
+            await self._unavailable(tg_id, product, offer_menu=True)
             return
         is_new = self.db.add_lead(tg_id, key, now)
         self.db.log_event(tg_id, key, "start", now)
@@ -318,9 +352,36 @@ class Funnel:
             return
         await self.send_magnet(tg_id, product, first_time=is_new)
 
+    async def _unavailable(self, tg_id: int, product: Product, offer_menu: bool = False) -> None:
+        """Продукт сейчас нельзя получить. active: false — «скоро будет» (без лид-магнита и оплаты);
+        прошёл sale_until — «продажи закрыты». Меню продуктов — только в режиме menu."""
+        if not product.active:
+            self.db.log_event(tg_id, product.key, "coming_soon", self.now())
+            text = (product.text("coming_soon", title=product.title)
+                    or self.common("coming_soon", title=product.title)
+                    or DEFAULT_COMING_SOON.format(title=product.title))
+        else:
+            text = product.text("sale_closed") or self.common("sale_closed", title=product.title)
+        res = await self.m.send_text(tg_id, text)
+        self._send_result(tg_id, res)
+        if offer_menu and self.catalog.start_mode == "menu":
+            await self.show_menu(tg_id)
+
+    async def _send_paid_file(self, tg_id: int, p: Product) -> str:
+        """Платный файл купленного продукта (или «файл готовим», если PDF ещё нет)."""
+        if p.paid.exists:
+            res = await self.m.send_file(tg_id, p.paid, p.paid.caption)
+        else:
+            res = await self.m.send_text(tg_id, self.common("file_missing_paid", title=p.title))
+        self._send_result(tg_id, res)
+        return res
+
     async def consent_given(self, tg_id: int, key: str) -> None:
         product = self.catalog.get(key)
         if not product:
+            return
+        if not product.is_on_sale(self.today()):
+            await self._unavailable(tg_id, product)
             return
         self.db.log_event(tg_id, key, "consent", self.now())
         await self.send_magnet(tg_id, product, first_time=True, skip_welcome=True)
@@ -402,7 +463,7 @@ class Funnel:
             return
         kb = self.pay_keyboard(tg_id, product, owned)
         if not kb:
-            await self.m.send_text(tg_id, product.text("sale_closed") or self.common("sale_closed", title=product.title))
+            await self._unavailable(tg_id, product)
             return
         self.db.log_event(tg_id, key, "pay_screen", self.now())
         text = product.text("pay_screen", price=rub(product.price)) or self.common(
@@ -423,19 +484,14 @@ class Funnel:
                     keys.append(k)
         if not keys:
             await self.m.send_text(tg_id, self.common("no_purchases") or "Покупок пока нет.")
-            await self.show_menu(tg_id)
+            await self.show_entry(tg_id)
             return
         self.db.log_event(tg_id, None, "resend_files", self.now())
         for k in keys:
             p = self.catalog.get(k)
             if not p:
                 continue
-            if p.paid.exists:
-                res = await self.m.send_file(tg_id, p.paid, p.paid.caption)
-            else:
-                res = await self.m.send_text(tg_id, self.common("file_missing_paid", title=p.title))
-            if res == BLOCKED:
-                self._send_result(tg_id, res)
+            if await self._send_paid_file(tg_id, p) == BLOCKED:
                 return
 
     async def help(self, tg_id: int) -> None:
@@ -495,7 +551,7 @@ class Funnel:
             first_attempt = order.delivery_attempts == 0
             main = self.catalog.get(order.product_key)
             title = main.title if main else order.product_key
-            ok, error = await self._send_purchase(order)
+            ok, error, missing = await self._send_purchase(order)
             user = self.db.get_user(order.tg_id)
             uname = f"@{user['username']}" if user and user["username"] else "без username"
             kind_ru = {"single": "продукт", "bundle": "ПАКЕТ", "upsell": "РАЗОВОЕ ПРЕДЛОЖЕНИЕ"}.get(order.kind, order.kind)
@@ -511,6 +567,9 @@ class Funnel:
                 self.schedule_care(order)
                 items_ru = ", ".join(self.catalog.get(k).title if self.catalog.get(k) else k for k in order.items)
                 status = "файлы выданы" if first_attempt else f"файлы выданы с попытки {order.delivery_attempts + 1}"
+                if missing:
+                    status = (f"ПЛАТНОГО ФАЙЛА НЕТ: {'; '.join(missing)}. Покупатель получил «оплата получена, "
+                              f"файл готовим». Положите файл — человек получит его по /files")
                 await self.notify_admins(
                     f"Оплата{test}: {rub(order.amount)} — {kind_ru}: {items_ru}\n"
                     f"Заказ #{order.id}, пользователь {order.tg_id} ({uname}), {status}.")
@@ -525,31 +584,42 @@ class Funnel:
                     f"если человек заблокировал бота — файл придёт по /files после разблокировки.")
             return False
 
-    async def _send_purchase(self, order: Order) -> tuple[bool, str]:
+    async def _send_purchase(self, order: Order) -> tuple[bool, str, list[str]]:
+        """Сообщения покупателю после оплаты. Возвращает (успех, ошибка, пути отсутствующих PDF).
+
+        «Спасибо, вот ваш файл» уходит, только если файл действительно отправляется.
+        Если платного PDF нет — только «Оплата получена, файл готовим» (file_missing_paid).
+        Пакет, где есть только один файл: «спасибо» этого продукта + его файл + «готовим» для второго."""
         main = self.catalog.get(order.product_key)
-        if order.kind == "bundle":
-            text = (main.text("thanks_bundle") if main else "") or self.common("thanks_bundle")
-        else:
-            text = (main.text("thanks") if main else "") or self.common("thanks")
-        res = await self.m.send_text(order.tg_id, text or "Спасибо за покупку!")
-        if res != OK:
+        products = [p for p in (self.catalog.get(k) for k in order.items) if p]
+        ready = [p for p in products if p.paid.exists]
+        missing = [p for p in products if not p.paid.exists]
+
+        def fail(res: str) -> tuple[bool, str, list[str]]:
             self._send_result(order.tg_id, res)
-            return False, "пользователь заблокировал бота" if res == BLOCKED else "ошибка Telegram"
-        for k in order.items:
-            p = self.catalog.get(k)
-            if not p:
-                continue
-            if p.paid.exists:
-                res = await self.m.send_file(order.tg_id, p.paid, p.paid.caption)
-            else:
-                log.error("Нет платного файла %s для заказа %s", p.paid.path, order.id)
-                await self.notify_admins(f"ВНИМАНИЕ: нет платного файла {p.paid.path} (заказ #{order.id}). "
-                                         f"Положите файл — человек получит его по /files.")
-                res = await self.m.send_text(order.tg_id, self.common("file_missing_paid", title=p.title))
+            return False, "пользователь заблокировал бота" if res == BLOCKED else "ошибка Telegram", []
+
+        if ready or not products:
+            if len(ready) > 1:
+                text = (main.text("thanks_bundle") if main else "") or self.common("thanks_bundle")
+            elif ready:
+                text = ready[0].text("thanks") or self.common("thanks")
+            else:  # продукта уже нет в каталоге — просто благодарим
+                text = self.common("thanks")
+            res = await self.m.send_text(order.tg_id, text or "Спасибо за покупку!")
             if res != OK:
-                self._send_result(order.tg_id, res)
-                return False, "пользователь заблокировал бота" if res == BLOCKED else "ошибка Telegram"
-        return True, ""
+                return fail(res)
+        for p in ready:
+            res = await self.m.send_file(order.tg_id, p.paid, p.paid.caption)
+            if res != OK:
+                return fail(res)
+        for p in missing:
+            log.error("Нет платного файла %s для заказа %s", p.paid.path, order.id)
+            res = await self.m.send_text(order.tg_id, self.common("file_missing_paid", title=p.title)
+                                         or f"Оплата получена, спасибо! Файл «{p.title}» скоро придёт по /files.")
+            if res != OK:
+                return fail(res)
+        return True, "", [str(p.paid.path) for p in missing]
 
     async def maybe_upsell(self, order: Order) -> None:
         main = self.catalog.get(order.product_key)
@@ -785,13 +855,17 @@ class Funnel:
                 f"отказались от напоминаний {r['optout']}, заблокировали бота {r['blocked']}. Отправка: {when}.")
 
     async def handle_text(self, tg_id: int, username: str | None, first_name: str | None, text: str | None) -> None:
-        """Обычный текст: если это кодовое слово продукта — открываем продукт, иначе помощь."""
+        """Обычное сообщение (текст, стикер, фото…). Если человек сам написал кодовое слово
+        (СТАРТ, АНТИСЛИВ) — молча открываем продукт, как по ссылке. Писать слово бот нигде не предлагает.
+        Остальное — show_entry(from_text=True): в режиме link короткое сообщение про ссылку
+        не чаще раза в bot.reply_cooldown_minutes, в режиме menu — /help."""
         p = self.catalog.by_code_word(text)
         if p:
             self.db.log_event(tg_id, p.key, "code_word", self.now())
             await self.start(tg_id, username, first_name, p.key)
             return
-        await self.help(tg_id)
+        self.db.upsert_user(tg_id, username, first_name, self.now())  # пишет — значит, не заблокировал бота
+        await self.show_entry(tg_id, from_text=True)
 
     # ---------------------------------------------------------- stats
     def stats_text(self, include_test: bool = False) -> str:
@@ -820,7 +894,10 @@ class Funnel:
             total_rev += rev
             total_rev_w += rev_w
             conv = f"{paid / leads * 100:.1f}%" if leads else "—"
-            state = "" if p.is_on_sale(self.today()) else " [не продаётся]"
+            if not p.active:
+                state = " [неактивен: отвечаем «скоро будет»]"
+            else:
+                state = "" if p.is_on_sale(self.today()) else " [не продаётся]"
             lines += [
                 "",
                 f"{p.short} ({key}){state}",
@@ -829,6 +906,9 @@ class Funnel:
                 f"  Оплаты: {paid} / {paid_w}, выручка: {rub(rev)} / {rub(rev_w)}",
                 f"  Конверсия лид → оплата: {conv}",
             ]
+            if not p.active:
+                asked = cnt("SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND event='coming_soon'", (key,))
+                lines.append(f"  Спрашивали, пока не готов (людей): {asked}")
             if p.followups:
                 sent = [cnt("SELECT COUNT(*) FROM events WHERE product_key=? AND event=?", (key, f"followup_{i}"))
                         for i in range(len(p.followups))]
@@ -866,6 +946,9 @@ class Funnel:
         care_sent = cnt("SELECT COUNT(*) FROM scheduled WHERE kind IN ('care','release') AND status='sent'")
         optouts = cnt("SELECT COUNT(*) FROM care_optout")
         lines.append(f"Напоминания покупателям: отправлено {care_sent}, нажали «Не напоминать» {optouts}")
+        no_link = cnt("SELECT COUNT(*) FROM events WHERE event=?", (NO_LINK_EVENT,))
+        no_link_people = cnt("SELECT COUNT(DISTINCT tg_id) FROM events WHERE event=?", (NO_LINK_EVENT,))
+        lines.append(f"Пришли без ссылки на продукт (ответили «файлы по ссылке»): {no_link}, людей {no_link_people}")
         tests = cnt("SELECT COUNT(*) FROM orders WHERE status='paid' AND is_test=1")
         if tests and not include_test:
             lines.append(f"(Тестовых оплат IsTest=1 не учтено: {tests})")
