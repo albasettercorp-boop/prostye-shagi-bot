@@ -17,14 +17,15 @@ echo "==== $(date) установка «Простые шаги» для $DOMAIN
 echo "==> Что сейчас слушает порты 80/443:"
 ss -ltnpH '( sport = :80 or sport = :443 )' || true
 
-echo "==> Останавливаю старый сайт (всё, что занимает 80/443, кроме Caddy)"
-for pid in $(ss -ltnpH '( sport = :80 or sport = :443 )' | grep -oP 'pid=\K[0-9]+' | sort -u || true); do
+echo "==> Останавливаю старый сайт (всё, что занимает 80/443 и 8080 — порт бота, кроме Caddy и самого бота)"
+for pid in $(ss -ltnpH '( sport = :80 or sport = :443 or sport = :8080 )' | grep -oP 'pid=\K[0-9]+' | sort -u || true); do
   # процесс мог уже завершиться вместе с остановленным сервисом — тогда пропускаем
   name=$(ps -o comm= -p "$pid" 2>/dev/null | tr -d ' ' || true)
   unit=$(ps -o unit= -p "$pid" 2>/dev/null | tr -d ' ' || true)
   [ -z "$name" ] && continue
   echo "   PID $pid: $name ($unit)"
   [ "$name" = "caddy" ] && continue
+  [[ "$unit" == razdatchik* ]] && continue
   if [ "$name" = "docker-proxy" ] && command -v docker >/dev/null; then
     for c in $(docker ps --format '{{.ID}} {{.Ports}}' | grep -E ':(80|443)->' | awk '{print $1}'); do
       echo "   останавливаю docker-контейнер $c"
