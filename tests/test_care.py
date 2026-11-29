@@ -346,9 +346,9 @@ def test_shipped_config_matches_task():
     assert [(s.after_days, s.on_date, s.force) for s in plan.care] == [
         (3, None, False), (7, None, False), (14, None, False),
         (None, date(2027, 1, 19), True)]  # 29.11: Владимир оставил только дни риска
-    assert plan.care_start == date(2027, 1, 1)
+    assert plan.care_start == date(2027, 1, 11)
     assert [x.path.name for x in plan.paid_extra] == [
-        "paid_planer_2027_phone.pdf", "wallpaper_2027.png"]
+        "paid_planer_2027_phone.pdf", "paid_wallpaper_2027.png"]
     assert plan.paid.path.name == "paid_planer_2027_a4.pdf"
     plan_texts = " ".join([s.text for s in plan.care] + [f.text for f in plan.followups] + list(plan.texts.values()))
     for bad in ("на год", "стр.", "чаще всего", "своя страница", "18 страниц"):

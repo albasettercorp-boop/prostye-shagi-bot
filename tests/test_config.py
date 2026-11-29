@@ -21,11 +21,9 @@ def test_shipped_products_yaml_is_valid():
     mama, plan, slogi = cat.products["mama"], cat.products["plan2027"], cat.products["slogi"]
     assert mama.price == 1490
     assert slogi.price == 990
-    # связки по ТЗ: планер → курс, тренажёр → курс, курс → тренажёр не предлагаем
-    assert plan.bundle.with_key == "mama" and plan.upsell.product_key == "mama"
-    assert slogi.bundle.with_key == "mama" and slogi.upsell.product_key == "mama"
-    assert mama.bundle is None and mama.upsell is None
-    assert len(plan.bundle.rk_description) <= 100 and len(slogi.bundle.rk_description) <= 100
+    # 29.11: допродажи выключены, пока курс не утверждён (архив — docs/upsell_archive.md)
+    for p in (mama, plan, slogi):
+        assert p.bundle is None and p.upsell is None
 
 
 def _yaml(tmp_path, text):
