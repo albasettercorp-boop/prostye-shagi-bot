@@ -89,6 +89,11 @@ if [ "${SKIP_CADDY:-0}" != "1" ]; then
   fi
   mkdir -p /etc/caddy/sites
   sed "s|__DOMAIN__|$DOMAIN|" "$APP_DIR/deploy/Caddyfile.site" > /etc/caddy/sites/razdatchik.caddy
+  # Если Let's Encrypt недоступен с сервера, можно положить готовый сертификат в /etc/caddy/certs/ —
+  # тогда Caddy берёт его, а не выпускает новый.
+  if [ -f /etc/caddy/certs/fullchain.pem ] && [ -f /etc/caddy/certs/privkey.pem ]; then
+    sed -i "s|^\(\s*\)encode gzip|\1tls /etc/caddy/certs/fullchain.pem /etc/caddy/certs/privkey.pem\n\1encode gzip|" /etc/caddy/sites/razdatchik.caddy
+  fi
   if grep -q '/usr/share/caddy' /etc/caddy/Caddyfile 2>/dev/null; then
     cp /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak.$(date +%s)"
     printf 'import sites/*.caddy\n' > /etc/caddy/Caddyfile   # заменяем только стандартную заглушку пакета
