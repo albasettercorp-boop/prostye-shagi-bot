@@ -1,0 +1,24 @@
+[Unit]
+Description=Telegram-бот «Простые шаги» (@prostye_shagi_bot) + Robokassa ResultURL
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=razdatchik
+Group=razdatchik
+WorkingDirectory=/opt/razdatchik_bot
+Environment=PYTHONUNBUFFERED=1
+Environment=ENV_FILE=/opt/razdatchik_bot/.env
+ExecStart=/opt/razdatchik_bot/.venv/bin/python -m app.main
+Restart=always
+RestartSec=5
+# защита: процесс может писать только в data/
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/razdatchik_bot/data
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,4 @@
+aiogram>=3.34,<4
+aiohttp>=3.11,<4
+PyYAML>=6.0
+python-dotenv>=1.0

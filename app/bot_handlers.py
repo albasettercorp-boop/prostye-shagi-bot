@@ -1,0 +1,111 @@
+"""Обработчики Telegram (aiogram 3). Тонкий слой: вся логика — в Funnel."""
+from __future__ import annotations
+
+import logging
+
+from aiogram import Bot, F, Router
+from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.types import (
+    BotCommand,
+    BotCommandScopeChat,
+    BotCommandScopeDefault,
+    CallbackQuery,
+    Message,
+)
+
+from .funnel import Funnel
+
+log = logging.getLogger(__name__)
+
+USER_COMMANDS = [
+    BotCommand(command="start", description="Начать / выбрать материал"),
+    BotCommand(command="files", description="Получить купленные файлы ещё раз"),
+    BotCommand(command="help", description="Помощь, оферта и контакты"),
+]
+ADMIN_COMMANDS = USER_COMMANDS + [
+    BotCommand(command="stats", description="Статистика: лиды, оплаты, выручка"),
+    BotCommand(command="notify_release", description="Разослать покупателям: вышли новые материалы"),
+]
+
+
+async def setup_commands(bot: Bot, admin_ids: tuple[int, ...]) -> None:
+    """setMyCommands: общие команды для всех + /stats только в чате админа.
+    https://core.telegram.org/bots/api#setmycommands , BotCommandScopeChat."""
+    await bot.set_my_commands(USER_COMMANDS, scope=BotCommandScopeDefault())
+    for admin in admin_ids:
+        try:
+            await bot.set_my_commands(ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=admin))
+        except Exception as e:  # админ ещё не нажимал /start у бота — Telegram не знает чат
+            log.warning("Не удалось поставить админ-команды для %s: %s (нажмите /start в боте)", admin, e)
+
+
+def build_router(funnel: Funnel) -> Router:
+    r = Router(name="main")
+    admins = set(funnel.s.admin_ids)
+
+    @r.message(CommandStart())
+    async def on_start(message: Message, command: CommandObject) -> None:
+        u = message.from_user
+        if not u:
+            return
+        await funnel.start(u.id, u.username, u.first_name, command.args)
+
+    @r.message(Command("files"))
+    async def on_files(message: Message) -> None:
+        if message.from_user:
+            await funnel.resend_files(message.from_user.id)
+
+    @r.message(Command("help"))
+    async def on_help(message: Message) -> None:
+        if message.from_user:
+            await funnel.help(message.from_user.id)
+
+    @r.message(Command("stats"))
+    async def on_stats(message: Message, command: CommandObject) -> None:
+        if not message.from_user or message.from_user.id not in admins:
+            return  # для остальных команды как будто нет
+        include_test = (command.args or "").strip().lower() in ("test", "тест")
+        await message.answer(funnel.stats_text(include_test=include_test))
+
+    @r.message(Command("notify_release"))
+    async def on_notify_release(message: Message, command: CommandObject) -> None:
+        if not message.from_user or message.from_user.id not in admins:
+            return
+        await message.answer(funnel.notify_release_text(command.args))
+
+    @r.callback_query(F.data.startswith("prod:"))
+    async def on_product(cb: CallbackQuery) -> None:
+        await cb.answer()
+        await funnel.open_product(cb.from_user.id, cb.data.split(":", 1)[1])
+
+    @r.callback_query(F.data.startswith("buy:"))
+    async def on_buy(cb: CallbackQuery) -> None:
+        await cb.answer()
+        await funnel.show_pay_screen(cb.from_user.id, cb.data.split(":", 1)[1])
+
+    @r.callback_query(F.data.startswith("get:"))
+    async def on_consent(cb: CallbackQuery) -> None:
+        await cb.answer()
+        await funnel.consent_given(cb.from_user.id, cb.data.split(":", 1)[1])
+
+    @r.callback_query(F.data.startswith("stop:"))
+    async def on_stop(cb: CallbackQuery) -> None:
+        await cb.answer()
+        await funnel.stop_reminders(cb.from_user.id, cb.data.split(":", 1)[1])
+
+    @r.callback_query(F.data.startswith("carestop:"))
+    async def on_care_stop(cb: CallbackQuery) -> None:
+        await cb.answer()
+        await funnel.care_stop(cb.from_user.id, cb.data.split(":", 1)[1])
+
+    @r.callback_query()
+    async def on_other_cb(cb: CallbackQuery) -> None:
+        await cb.answer()
+
+    @r.message()
+    async def on_any(message: Message) -> None:
+        u = message.from_user
+        if u:
+            await funnel.handle_text(u.id, u.username, u.first_name, message.text)
+
+    return r

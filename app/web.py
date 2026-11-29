@@ -1,0 +1,131 @@
+"""HTTP-сервер (aiohttp): ResultURL / SuccessURL / FailURL Robokassa и короткие ссылки /pay/.
+
+Сервер слушает 127.0.0.1:8080, наружу его публикует Caddy по HTTPS.
+"""
+from __future__ import annotations
+
+import html
+import logging
+from pathlib import Path
+
+from aiohttp import web
+
+from . import robokassa as rk
+from .funnel import Funnel
+
+log = logging.getLogger(__name__)
+
+FUNNEL_KEY = web.AppKey("funnel", Funnel)
+
+PAGE = """<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+body{{font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:#f6f4f1;color:#222;margin:0;
+display:flex;min-height:100vh;align-items:center;justify-content:center}}
+.card{{background:#fff;max-width:440px;margin:16px;padding:28px 24px;border-radius:16px;
+box-shadow:0 2px 16px rgba(0,0,0,.06);text-align:center}}
+h1{{font-size:22px;margin:0 0 12px}} p{{font-size:16px;line-height:1.5;margin:0 0 20px}}
+a.btn{{display:inline-block;background:#2a8bf2;color:#fff;text-decoration:none;padding:12px 22px;
+border-radius:10px;font-size:16px}}
+</style></head>
+<body><div class="card"><h1>{title}</h1><p>{text}</p>
+<a class="btn" href="{link}">Вернуться в Telegram-бот</a></div></body></html>"""
+
+
+def page(funnel: Funnel, title: str, text: str, status: int = 200) -> web.Response:
+    body = PAGE.format(title=html.escape(title), text=html.escape(text), link=html.escape(funnel.s.bot_link))
+    return web.Response(text=body, content_type="text/html", status=status)
+
+
+async def _params(request: web.Request) -> dict[str, str]:
+    params = {k: v for k, v in request.query.items()}
+    if request.method == "POST":
+        try:
+            form = await request.post()
+            params.update({k: str(v) for k, v in form.items()})
+        except Exception:
+            log.warning("Не удалось разобрать тело POST от %s", request.remote)
+    return params
+
+
+async def result_url(request: web.Request) -> web.Response:
+    funnel = request.app[FUNNEL_KEY]
+    params = await _params(request)
+    peer = request.headers.get("X-Forwarded-For", request.remote)
+    log.info("ResultURL от %s: InvId=%s OutSum=%s", peer, params.get("InvId"), params.get("OutSum"))
+    status, text = funnel.handle_result(params)
+    return web.Response(text=text, status=status, content_type="text/plain")
+
+
+async def success_url(request: web.Request) -> web.Response:
+    funnel = request.app[FUNNEL_KEY]
+    params = await _params(request)
+    verified = False
+    try:
+        order = funnel.db.get_order(int(params.get("InvId", "0")))
+        if order:
+            p1, _ = funnel.s.rk_passwords(order.is_test)
+            verified = rk.verify_success(params, p1, funnel.s.rk_hash_algo)
+    except (ValueError, rk.RobokassaError):
+        pass
+    if verified:
+        return page(funnel, "Оплата прошла", "Спасибо! Файл уже отправлен вам в Telegram-бот. "
+                    "Если его нет — напишите боту /files.")
+    return page(funnel, "Спасибо!", "Если оплата прошла, файл придёт в Telegram-бот в течение пары минут. "
+                "Не пришёл — напишите боту /files.")
+
+
+async def fail_url(request: web.Request) -> web.Response:
+    funnel = request.app[FUNNEL_KEY]
+    return page(funnel, "Оплата не завершена", "Деньги не списаны. Можно вернуться в бот и попробовать ещё раз.")
+
+
+PAY_PAGES = {
+    "invalid": ("Ссылка не работает", "Похоже, ссылка повреждена. Вернитесь в бот и нажмите кнопку оплаты ещё раз."),
+    "closed": ("Продажи закрыты", "Этот материал сейчас не продаётся."),
+    "owned": ("Уже оплачено", "Этот материал у вас уже есть. Напишите боту /files — пришлём файл ещё раз."),
+    "expired": ("Срок предложения закончился", "Специальная цена больше не действует. В боте можно купить по обычной цене."),
+    "error": ("Временная ошибка", "Не получилось открыть оплату. Попробуйте через минуту или напишите в поддержку."),
+}
+
+
+async def pay_redirect(request: web.Request) -> web.Response:
+    funnel = request.app[FUNNEL_KEY]
+    decision = funnel.open_pay_link(request.match_info["token"])
+    if decision.action == "redirect":
+        raise web.HTTPFound(decision.url)
+    title, text = PAY_PAGES.get(decision.page, PAY_PAGES["error"])
+    return page(funnel, title, text, status=200 if decision.page != "invalid" else 404)
+
+
+async def health(request: web.Request) -> web.Response:
+    return web.Response(text="ok")
+
+
+def build_app(funnel: Funnel, public_dir: Path | None = None) -> web.Application:
+    app = web.Application(client_max_size=256 * 1024)
+    app[FUNNEL_KEY] = funnel
+    for path, handler in (
+        ("/robokassa/result", result_url),
+        ("/robokassa/success", success_url),
+        ("/robokassa/fail", fail_url),
+    ):
+        app.router.add_get(path, handler)
+        app.router.add_post(path, handler)
+    app.router.add_get("/pay/{token}", pay_redirect)
+    app.router.add_get("/health", health)
+
+    # Папка public/ — для страницы-витрины, оферты и политики (их готовит агент Robokassa).
+    if public_dir and public_dir.is_dir():
+        index = public_dir / "index.html"
+
+        async def root(request: web.Request) -> web.StreamResponse:
+            if index.is_file():
+                return web.FileResponse(index)
+            raise web.HTTPNotFound()
+
+        app.router.add_get("/", root)
+        app.router.add_static("/", public_dir, show_index=False, follow_symlinks=False)
+    return app
