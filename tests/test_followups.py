@@ -8,7 +8,7 @@ from datetime import date, datetime
 import pytest
 
 from app import robokassa as rk
-from app.config import ConfigError, load_catalog
+from app.config import ConfigError, load_catalog, visible_len
 from app.funnel import Funnel
 from conftest import MSK, ROOT, TEST_YAML
 
@@ -290,12 +290,23 @@ def test_shipped_followups_match_schedule():
 @pytest.mark.parametrize("key", ["mama", "plan2027", "slogi"])
 def test_shipped_followup_texts_follow_brand_rules(key):
     """Голос «ты/мы», без давления и выдуманных цифр: нет обращения на «вы», нет «осталось N мест»,
-    «только сегодня», процентов и сумм дохода; не длиннее 3 строк."""
+    «только сегодня», процентов и сумм дохода.
+    Длина: mama и slogi — не длиннее 3 строк. plan2027 — тексты плейбука продаж (S1, 3.2): одна мысль и одно
+    действие, до 800 видимых знаков; проценты — только цифры исследований из планера (в том же абзаце
+    «исследовани…» или «эксперимент…»)."""
     p = load_catalog(ROOT / "products.yaml", ROOT).products[key]
     for f in p.followups:
         t = f.text
-        assert len(t.strip().splitlines()) <= 3, t
         low = t.lower()
+        if key == "plan2027":
+            assert visible_len(t) <= 800, (visible_len(t), t)
+            for para in low.split("\n\n"):
+                if "%" in para:
+                    assert re.search(r"исследовани|эксперимент", para), para
+        else:
+            assert len(t.strip().splitlines()) <= 3, t
+            assert "%" not in low, t
         assert not re.search(r"\b(вы|вас|вам|ваш\w*)\b", low), t
-        for banned in ("только сегодня", "осталось мест", "успей", "последний шанс", "%", "заработ", "слил"):
+        for banned in ("только сегодня", "осталось мест", "успей", "последний шанс", "заработ", "слил",
+                       "гарантируем результат", "сбп"):
             assert banned not in low, (banned, t)

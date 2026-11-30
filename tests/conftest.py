@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 
 from app.config import Settings, load_catalog  # noqa: E402
 from app.db import DB  # noqa: E402
-from app.funnel import BLOCKED, OK, Funnel  # noqa: E402
+from app.funnel import BLOCKED, ERROR, OK, Funnel  # noqa: E402
 
 MSK = ZoneInfo("Europe/Moscow")
 
@@ -101,20 +101,67 @@ products:
 
 
 class FakeMessenger:
+    """Записывает, что ушло человеку. Правка сообщения (edit_text) меняет запись на месте и считается в edits —
+    так видно, что вопрос самотеста меняется в том же сообщении, а не приходит новым."""
+
     def __init__(self) -> None:
         self.sent: list[dict] = []
         self.blocked: set[int] = set()
+        self.edits: list[dict] = []
+        self.stripped: list[int] = []
+        self.edit_fails: set[int] = set()   # message_id, которые «нельзя изменить» (Telegram ответил ошибкой)
+        self.archive: list[dict] = []       # после clear() сообщения остаются в чате — их можно править
+        self._mid = 0
+
+    def _find(self, tg_id, message_id):
+        return next((m for m in self.sent + self.archive if m.get("id") == message_id and m["to"] == tg_id), None)
 
     async def send_text(self, tg_id, text, keyboard=None):
+        status, _ = await self.send_text_id(tg_id, text, keyboard)
+        return status
+
+    async def send_text_id(self, tg_id, text, keyboard=None):
+        if tg_id in self.blocked:
+            return BLOCKED, None
+        self._mid += 1
+        self.sent.append({"to": tg_id, "type": "text", "text": text, "kb": keyboard or [], "id": self._mid})
+        return OK, self._mid
+
+    async def edit_text(self, tg_id, message_id, text, keyboard=None):
         if tg_id in self.blocked:
             return BLOCKED
-        self.sent.append({"to": tg_id, "type": "text", "text": text, "kb": keyboard or []})
+        msg = self._find(tg_id, message_id)
+        if msg is None or message_id in self.edit_fails:
+            return ERROR
+        msg.update(text=text, kb=keyboard or [])
+        self.edits.append({"to": tg_id, "id": message_id, "text": text, "kb": keyboard or []})
+        return OK
+
+    async def remove_keyboard(self, tg_id, message_id):
+        msg = self._find(tg_id, message_id)
+        if msg is None:
+            return ERROR
+        msg["kb"] = []
+        self.stripped.append(message_id)
         return OK
 
     async def send_file(self, tg_id, spec, caption="", keyboard=None):
         if tg_id in self.blocked:
             return BLOCKED
-        self.sent.append({"to": tg_id, "type": "file", "file": spec.filename, "kb": keyboard or []})
+        self.sent.append({"to": tg_id, "type": "file", "file": spec.filename, "caption": caption, "kb": keyboard or []})
+        return OK
+
+    async def send_photo(self, tg_id, spec, caption="", keyboard=None):
+        if tg_id in self.blocked:
+            return BLOCKED
+        self.sent.append({"to": tg_id, "type": "photo", "file": spec.filename, "text": caption, "kb": keyboard or []})
+        return OK
+
+    async def send_album(self, tg_id, specs, caption=""):
+        if tg_id in self.blocked:
+            return BLOCKED
+        self.sent.append({"to": tg_id, "type": "album", "files": [s.filename for s in specs], "text": caption,
+                          "kb": []})
         return OK
 
     def to(self, tg_id):
@@ -124,6 +171,7 @@ class FakeMessenger:
         return [m["file"] for m in self.to(tg_id) if m["type"] == "file"]
 
     def clear(self):
+        self.archive += self.sent
         self.sent.clear()
 
 

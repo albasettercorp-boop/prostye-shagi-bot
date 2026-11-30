@@ -8,7 +8,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import html
 import logging
+import re
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -17,7 +19,7 @@ from typing import Awaitable, Callable, Mapping, Protocol
 from zoneinfo import ZoneInfo
 
 from . import robokassa as rk
-from .config import Catalog, FileSpec, Product, Settings
+from .config import Catalog, FileSpec, Followup, Product, Settings, normalize_word
 from .db import DB, Order
 
 log = logging.getLogger(__name__)
@@ -25,6 +27,15 @@ log = logging.getLogger(__name__)
 MAX_DELIVERY_ATTEMPTS = 5
 SALE_NOTE_DAYS = 7  # за сколько дней до sale_until дожимы получают строку «продажи до …»
 CONSENT_REPEAT_SEC = 60  # повторное «Получить файл» в течение минуты — двойное нажатие, самотест не дублируем
+QUIZ_REPEAT_SEC = 60     # «Начать тест» / «Продолжить» второй раз за минуту — двойное нажатие, вопрос не дублируем
+QUIZ_COUNT_RU = {2: "два типа", 3: "три типа", 4: "четыре типа"}
+# Тексты самотеста по умолчанию (в products.yaml — quiz.texts и bot.texts)
+QUIZ_TEXTS = {
+    "question": "<b>Вопрос {n} из {total}</b>",
+    "result_head": "<b>Твой тип — «{type}»</b>",
+    "tie_question": "<b>Вровень {count}: {types} — по {score} из {max}.</b>\n{scores}\n\n"
+                    "Какой больше похож на тебя? 👇",
+}
 
 # Событие «ответили человеку без ссылки на продукт» — по нему же считаем антиспам и /stats
 NO_LINK_EVENT = "no_link_reply"
@@ -56,8 +67,29 @@ class Messenger(Protocol):
     async def send_file(self, tg_id: int, spec: FileSpec, caption: str = "",
                         keyboard: Keyboard | None = None) -> str: ...
 
+    async def send_photo(self, tg_id: int, spec: FileSpec, caption: str = "",
+                         keyboard: Keyboard | None = None) -> str: ...
+
+    async def send_album(self, tg_id: int, specs: list[FileSpec], caption: str = "") -> str: ...
+
+    # самотест: вопрос меняется в том же сообщении
+    async def send_text_id(self, tg_id: int, text: str, keyboard: Keyboard | None = None) -> tuple[str, int | None]: ...
+
+    async def edit_text(self, tg_id: int, message_id: int, text: str, keyboard: Keyboard | None = None) -> str: ...
+
+    async def remove_keyboard(self, tg_id: int, message_id: int) -> str: ...
+
 
 # ------------------------------------------------------------------ helpers
+
+
+def visible_text(text: str) -> str:
+    """Текст без HTML-тегов, как его видит человек."""
+    return html.unescape(re.sub(r"<[^<>]*>", "", text or ""))
+
+
+def lower_first(text: str) -> str:
+    return text[:1].lower() + text[1:] if text else text
 
 
 def rub(amount: Decimal | int) -> str:
@@ -67,6 +99,29 @@ def rub(amount: Decimal | int) -> str:
     else:
         s = f"{d:,.2f}".replace(",", " ")
     return f"{s} ₽"
+
+
+MONTHS_GEN = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября",
+              "октября", "ноября", "декабря")
+
+
+def join_ru(items: list[str]) -> str:
+    """["3-й", "7-й", "14-й"] -> «3-й, 7-й и 14-й»."""
+    items = [x for x in items if x]
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " и " + items[-1]
+
+
+def ru_dates(days: list[date]) -> str:
+    """[13.01, 17.01, 19.01, 24.01] -> «13, 17, 19 и 24 января»; через месяц — «28 января, 3 и 10 февраля»."""
+    groups: list[tuple[tuple[int, int], list[int]]] = []
+    for d in sorted(days):
+        if groups and groups[-1][0] == (d.year, d.month):
+            groups[-1][1].append(d.day)
+        else:
+            groups.append(((d.year, d.month), [d.day]))
+    return ", ".join(f"{join_ru([str(x) for x in ds])} {MONTHS_GEN[m - 1]}" for (_, m), ds in groups)
 
 
 def in_quiet(hour: int, quiet: tuple[int, int]) -> bool:
@@ -113,6 +168,8 @@ class Funnel:
         self._tasks: set[asyncio.Task] = set()
         self._locks: dict[int, asyncio.Lock] = {}
         self._consent_locks: dict[tuple[int, str], asyncio.Lock] = {}
+        self._album_locks: dict[tuple[int, str], asyncio.Lock] = {}
+        self._quiz_locks: dict[tuple[int, str], asyncio.Lock] = {}
 
     # ---------------------------------------------------------- utils
     def now(self) -> float:
@@ -146,18 +203,61 @@ class Funnel:
         base.update(fmt)
         return self.catalog.common_text(name, **base)
 
+    def _pbase(self, product: Product) -> dict:
+        return dict(
+            bot_name=self.catalog.bot_name, offer_url=self.s.offer_url, privacy_url=self.s.privacy_url,
+            support=self.s.support_contact or self.catalog.support or "—",
+            title=product.title, short=product.short, price=rub(product.price),
+            care_when=self.care_when(product),
+        )
+
     def ptext(self, product: Product, name: str, **fmt) -> str:
         """Текст продукта (welcome, pay_screen, thanks…). Кроме своих переменных в нём работают общие
         {bot_name} {offer_url} {privacy_url} {support} и {title} {short} {price} — как обещает шапка
         products.yaml. Раньше передавались только «свои», и, например, {offer_url} в pay_screen ломал
         весь текст: покупатель видел «{price}» вместо цены."""
-        base = dict(
-            bot_name=self.catalog.bot_name, offer_url=self.s.offer_url, privacy_url=self.s.privacy_url,
-            support=self.s.support_contact or self.catalog.support or "—",
-            title=product.title, short=product.short, price=rub(product.price),
-        )
+        base = self._pbase(product)
         base.update(fmt)
         return product.text(name, **base)
+
+    def qtext(self, product: Product, name: str, **fmt) -> str:
+        """Текст самотеста (quiz.texts.<name>, иначе значение по умолчанию) с теми же переменными, что ptext."""
+        q = product.quiz
+        raw = (q.texts.get(name) if q else None) or QUIZ_TEXTS.get(name, "")
+        base = self._pbase(product)
+        base.update(fmt)
+        return self._fmt(raw, base).strip()
+
+    def type_text(self, product: Product, key: str) -> str:
+        """Сообщение под тип (кнопка типа или слово в чате): texts.type_<тип> или, если текст разнесён для
+        самотеста, type_<тип>_diag + type_<тип>_offer + type_buy — те же слова одним сообщением."""
+        whole = self.ptext(product, f"type_{key}")
+        if whole:
+            return whole
+        parts = [self.ptext(product, f"type_{key}_diag"), self.ptext(product, f"type_{key}_offer"),
+                 self.ptext(product, "type_buy")]
+        return "\n\n".join(p.strip() for p in parts if p.strip())
+
+    def care_when(self, product: Product) -> str:
+        """{care_when} — когда бот напишет покупателю, если купить сегодня. Считается из after_purchase и
+        care_start, как в schedule_care, поэтому даты в текстах не нужно менять руками:
+        - сегодня раньше care_start (11.01) — даты: «13, 17, 19 и 24 января»;
+        - иначе — «на 3-й, 7-й и 14-й день после покупки» и датированные напоминания, которые ещё
+          успеют прийти (до 18.01 включительно — «… и 19 января»; с 19.01 — без даты)."""
+        now = self.now()
+        today = self.today()
+        rel = sorted({s.after_days for s in product.care if s.after_days})
+        dated = sorted({s.on_date for s in product.care
+                        if s.on_date and self._at_send_time(s.on_date) >= now + 24 * 3600})
+        if product.care_start and today < product.care_start:
+            base_day = product.care_start - timedelta(days=1)
+            return ru_dates([base_day + timedelta(days=d) for d in rel] + dated)
+        parts = []
+        if rel:
+            parts.append("на " + join_ru([f"{d}-й" for d in rel]) + " день после покупки")
+        if dated:
+            parts.append(ru_dates(dated))
+        return join_ru(parts)
 
     def user_seen(self, tg_id: int) -> None:
         """Человек сам что-то прислал или нажал — значит, бот не заблокирован. Иначе флаг «заблокировал»
@@ -296,6 +396,28 @@ class Funnel:
             rows.append([Button(text, url=self.pay_link("b", product.key, tg_id))])
         return rows
 
+    def look_button(self, product: Product) -> Button:
+        return Button(self.common("btn_look") or "Посмотреть, что внутри", callback=f"look:{product.key}")
+
+    def offer_keyboard(self, tg_id: int, product: Product, owned: set[str] | None = None) -> Keyboard:
+        """Под дожимами 2–5 и сообщениями «мой тип»: «Оплатить» и, если у продукта есть альбом превью,
+        «Посмотреть, что внутри» (альбом один раз → экран оплаты). Пусто — купить нельзя."""
+        kb = self.pay_keyboard(tg_id, product, owned)
+        if kb and product.preview_album:
+            kb.append([self.look_button(product)])
+        return kb
+
+    def types_keyboard(self, tg_id: int, product: Product, owned: set[str] | None = None) -> Keyboard:
+        """Под дожимом с buttons: types — [Разгон] [Туман] / [Стекло] [Тишина] и «Посмотреть, что внутри»
+        (без альбома — «Оплатить»). Пусто — купить нельзя."""
+        pay = self.pay_keyboard(tg_id, product, owned)
+        if not pay:
+            return []
+        btns = [Button(t.button, callback=f"type:{product.key}:{t.key}") for t in product.types]
+        rows: Keyboard = [btns[i:i + 2] for i in range(0, len(btns), 2)]
+        rows += [[self.look_button(product)]] if product.preview_album else pay
+        return rows
+
     def menu_keyboard(self) -> Keyboard:
         today = self.today()
         return [
@@ -367,11 +489,14 @@ class Funnel:
             return
         is_new = self.db.add_lead(tg_id, key, now)
         self.db.log_event(tg_id, key, "start", now)
+        if product.quiz:
+            await self._quiz_entry(tg_id, product, is_new)
+            return
         lead = self.db.one("SELECT magnet_sent FROM leads WHERE tg_id=? AND product_key=?", (tg_id, key))
         if self.s.consent_mode == "click" and not (lead and lead["magnet_sent"]):
             await self.m.send_text(
                 tg_id,
-                (self.ptext(product, "welcome") + "\n\n" + self.common("consent_text")).strip(),
+                (self.ptext(product, "welcome").rstrip() + "\n\n" + self.common("consent_text")).strip(),
                 [[Button(self.common("btn_consent") or "Получить файл", callback=f"get:{key}")]],
             )
             return
@@ -442,7 +567,7 @@ class Funnel:
         if first_time and self.s.consent_mode == "notice" and (self.s.offer_url or self.s.privacy_url):
             notice = self.common("legal_notice")
             if notice:
-                text = f"{text}\n\n{notice}".strip()
+                text = f"{text.rstrip()}\n\n{notice}".strip()
         if text:
             res = await self.m.send_text(tg_id, text)
             self._send_result(tg_id, res)
@@ -486,38 +611,113 @@ class Funnel:
             due = shift_out_of_quiet(due, self.tz, self.s.quiet_hours)
             self.db.schedule(tg_id, product.key, "followup", i, due, now)
 
-    def followup_text(self, product: Product, fu) -> str:
-        """Текст дожима. Если у сезонного продукта до конца продаж ≤ SALE_NOTE_DAYS дней,
-        добавляем строку о настоящем дедлайне (bot.texts.followup_sale_note) — если в самом
-        тексте уже нет {sale_until}."""
-        fmt = dict(title=product.title, short=product.short, price=rub(product.price), sale_until="")
+    def followup_text(self, product: Product, fu: Followup, raw: str | None = None, **extra) -> str:
+        """Текст дожима (raw — другой вариант текста, например by_quiz; extra — свои переменные, {n} {total}).
+        Если у сезонного продукта до конца продаж ≤ SALE_NOTE_DAYS дней, добавляем строку о настоящем
+        дедлайне (bot.texts.followup_sale_note) — если в самом тексте уже нет {sale_until}."""
+        raw = fu.text if raw is None else raw
+        fmt = dict(title=product.title, short=product.short, price=rub(product.price), sale_until="",
+                   care_when=self.care_when(product))
         days_left = None
         if product.sale_until:
             fmt["sale_until"] = product.sale_until.strftime("%d.%m")
             days_left = (product.sale_until - self.today()).days
-        text = self._fmt(fu.text, fmt)
-        if days_left is not None and 0 <= days_left <= SALE_NOTE_DAYS and "{sale_until}" not in fu.text:
+        text = self._fmt(raw, {**fmt, **extra})
+        if days_left is not None and 0 <= days_left <= SALE_NOTE_DAYS and "{sale_until}" not in raw:
             note = self.common("followup_sale_note", **fmt)
             if note:
                 text = f"{text.rstrip()}\n\n{note}"
         return text
 
-    async def show_pay_screen(self, tg_id: int, key: str) -> None:
+    async def _can_buy(self, tg_id: int, product: Product, keyboard) -> Keyboard | None:
+        """Клавиатура покупки или None, если купить нельзя (уже есть — «уже есть», продажи закрыты —
+        «закрыты»; это сообщение уже отправлено)."""
+        owned = self.db.owned_products(tg_id)
+        if product.key in owned:
+            await self.m.send_text(tg_id, self.common("already_owned", title=product.title))
+            return None
+        kb = keyboard(tg_id, product, owned)
+        if not kb:
+            await self._unavailable(tg_id, product)
+            return None
+        return kb
+
+    async def show_pay_screen(self, tg_id: int, key: str, via: str = "buy") -> None:
+        """Экран оплаты. via=buy — кнопка «Полная версия» под самотестом, via=look — «Посмотреть, что внутри».
+        Если у продукта есть альбом превью, сначала он (один раз на человека), потом текст pay_screen
+        с кнопками «Оплатить» и «Вопросы и возврат» (если есть texts.faq)."""
         product = self.catalog.get(key)
         if not product:
             return
-        owned = self.db.owned_products(tg_id)
-        if key in owned:
-            await self.m.send_text(tg_id, self.common("already_owned", title=product.title))
+        kb = await self._can_buy(tg_id, product, self.pay_keyboard)
+        if kb is None:
             return
-        kb = self.pay_keyboard(tg_id, product, owned)
-        if not kb:
-            await self._unavailable(tg_id, product)
+        if via == "look":
+            self.db.log_event(tg_id, key, "look", self.now())
+        if await self.send_preview_album(tg_id, product) == BLOCKED:
             return
         self.db.log_event(tg_id, key, "pay_screen", self.now())
+        if product.texts.get("faq"):
+            kb.append([Button(self.common("btn_faq") or "Вопросы и возврат", callback=f"faq:{key}")])
         text = self.ptext(product, "pay_screen") or self.common(
             "pay_screen", title=product.title, price=rub(product.price))
-        await self.m.send_text(tg_id, text, kb)
+        res = await self.m.send_text(tg_id, text, kb)
+        self._send_result(tg_id, res)
+
+    async def send_preview_album(self, tg_id: int, product: Product) -> str | None:
+        """Альбом превью — один раз на человека (событие preview_album). None — альбома нет или уже был.
+        Замок: двойное нажатие не пришлёт альбом дважды, и экран оплаты не обгонит альбом."""
+        album = product.preview_album
+        if not album:
+            return None
+        async with self._album_locks.setdefault((tg_id, product.key), asyncio.Lock()):
+            if self.db.has_event(tg_id, product.key, "preview_album"):
+                return None
+            photos = [x for x in album.photos if x.exists]
+            if len(photos) < len(album.photos):
+                log.warning("Альбом %s: нет файлов %s", product.key,
+                            ", ".join(str(x.path) for x in album.photos if not x.exists))
+            if not photos:
+                return None
+            if len(photos) == 1:
+                res = await self.m.send_photo(tg_id, photos[0], album.caption)
+            else:
+                res = await self.m.send_album(tg_id, photos, album.caption)
+            self._send_result(tg_id, res)
+            if res == OK:
+                self.db.log_event(tg_id, product.key, "preview_album", self.now())
+            return res
+
+    async def show_faq(self, tg_id: int, key: str) -> None:
+        """«Вопросы и возврат» на экране оплаты → texts.faq с одной кнопкой оплаты."""
+        product = self.catalog.get(key)
+        if not product:
+            return
+        kb = await self._can_buy(tg_id, product, self.pay_keyboard)
+        if kb is None:
+            return
+        text = self.ptext(product, "faq")
+        if not text:
+            await self.show_pay_screen(tg_id, key)
+            return
+        self.db.log_event(tg_id, key, "faq", self.now())
+        res = await self.m.send_text(tg_id, text, kb)
+        self._send_result(tg_id, res)
+
+    async def show_type(self, tg_id: int, key: str, type_key: str) -> None:
+        """Кнопка «мой тип» (или название типа, написанное в чат) → texts.type_<тип> с кнопками
+        «Оплатить» и «Посмотреть, что внутри». Это ответ на действие человека, а не дожим:
+        расписание дожимов не меняется. Событие type_<тип> — в журнал и /stats."""
+        product = self.catalog.get(key)
+        t = product.type_by_key(type_key) if product else None
+        if not product or not t:
+            return
+        kb = await self._can_buy(tg_id, product, self.offer_keyboard)
+        if kb is None:
+            return
+        self.db.log_event(tg_id, key, f"type_{t.key}", self.now())
+        res = await self.m.send_text(tg_id, self.type_text(product, t.key), kb)
+        self._send_result(tg_id, res)
 
     async def stop_reminders(self, tg_id: int, key: str) -> None:
         self.db.cancel_jobs(tg_id, key, "followup", self.now())
@@ -761,12 +961,24 @@ class Funnel:
             if not product.is_on_sale(self.today()) or job["step"] >= len(product.followups):
                 return "skipped"
             fu = product.followups[job["step"]]
-            kb = self.pay_keyboard(tg_id, product, owned)
+            text = None
+            if fu.by_quiz and product.quiz:
+                text, kb = self._quiz_followup(tg_id, product, fu, owned)
+            elif fu.buttons == "types" and product.types:
+                kb = self.types_keyboard(tg_id, product, owned)
+            else:
+                kb = self.offer_keyboard(tg_id, product, owned)
             if not kb:
                 return "skipped"
             kb.append([Button(self.common("btn_stop") or "Не напоминать", callback=f"stop:{key}")])
-            text = self.followup_text(product, fu)
-            res = await self.m.send_text(tg_id, text, kb)
+            text = text or self.followup_text(product, fu)
+            res = None
+            if fu.photo and fu.photo.exists:
+                res = await self.m.send_photo(tg_id, fu.photo, text, kb)
+            elif fu.photo:
+                log.warning("Нет фото дожима %s: %s — отправляю текстом", key, fu.photo.path)
+            if res in (None, ERROR):  # нет фото или Telegram его не принял — тот же дожим текстом
+                res = await self.m.send_text(tg_id, text, kb)
             self._send_result(tg_id, res)
             if res == OK:
                 self.db.log_event(tg_id, key, f"followup_{job['step']}", now)
@@ -929,7 +1141,361 @@ class Funnel:
             await self.start(tg_id, username, first_name, p.key)
             return
         self.db.upsert_user(tg_id, username, first_name, self.now())  # пишет — значит, не заблокировал бота
+        if await self._quiz_from_text(tg_id, text):
+            return
+        match = self._type_from_text(tg_id, text)
+        if match:
+            await self.show_type(tg_id, match[0].key, match[1].key)
+            return
         await self.show_entry(tg_id, from_text=True)
+
+    def _type_from_text(self, tg_id: int, text: str | None):
+        """Человек сам написал название типа («Туман», «стёкло», "«Тишина»") — тот же ответ, что на кнопку.
+        Если тип есть у нескольких продуктов — берём тот, чей лид-магнит человек брал последним. Продукт уже
+        куплен или не продаётся — обычный ответ на текст (None)."""
+        matches = self.catalog.by_type_word(text)
+        if not matches:
+            return None
+        rows = self.db.q("SELECT product_key FROM leads WHERE tg_id=? ORDER BY created_at DESC", (tg_id,))
+        order = {r["product_key"]: i for i, r in enumerate(rows)}
+        matches.sort(key=lambda m: order.get(m[0].key, len(order)))
+        owned = self.db.owned_products(tg_id)
+        for product, t in matches:
+            if product.key not in owned and product.is_on_sale(self.today()):
+                return product, t
+        return None
+
+    # ---------------------------------------------------------- самотест в боте (products.<ключ>.quiz)
+    # Ход: /start → приветствие с [Начать тест] (нажатие = согласие) → вопросы по одному в ОДНОМ сообщении
+    # (editMessageText) → подсчёт → три сообщения: диагноз, PDF самотеста, продажа под тип.
+    # Ничья — выбор типа кнопками. Состояние — таблица quiz; шаг зашит в callback_data «q:<продукт>:<шаг>:<балл>»,
+    # поэтому старая кнопка и двойное нажатие ничего не ломают (ответ пишется, только если шаг совпал).
+
+    def _quiz_lock(self, tg_id: int, key: str) -> asyncio.Lock:
+        return self._quiz_locks.setdefault((tg_id, key), asyncio.Lock())
+
+    def _consented(self, tg_id: int, key: str) -> bool:
+        """Человек уже соглашался (нажимал «Получить файл» / «Начать тест») или уже получал файл."""
+        if self.db.has_event(tg_id, key, "consent") or self.db.get_quiz(tg_id, key):
+            return True
+        lead = self.db.one("SELECT magnet_sent FROM leads WHERE tg_id=? AND product_key=?", (tg_id, key))
+        return bool(lead and lead["magnet_sent"])
+
+    def _type_name(self, product: Product, type_key: str) -> str:
+        t = product.type_by_key(type_key)
+        return t.button if t else type_key
+
+    def quiz_scores_line(self, product: Product, scores: dict[str, int]) -> str:
+        """«Разгон 3 · Туман 5 · Стекло 2 · Тишина 1»."""
+        return " · ".join(f"{self._type_name(product, b.type_key)} {scores[b.letter]}" for b in product.quiz.blocks)
+
+    def quiz_question_text(self, product: Product, step: int) -> str:
+        q = product.quiz
+        text = f"{self.qtext(product, 'question', n=step + 1, total=q.total)}\n\n{q.questions[step].text}"
+        if step == 0 and q.hint:
+            text += f"\n\n<i>{q.hint}</i>"
+        return text
+
+    def quiz_keyboard(self, product: Product, step: int) -> Keyboard:
+        """[Нет] [Иногда] [Да] в одну строку; шаг — в callback_data."""
+        return [[Button(a.button, callback=f"q:{product.key}:{step}:{a.value}") for a in product.quiz.answers]]
+
+    def quiz_start_keyboard(self, product: Product, continue_: bool = False) -> Keyboard:
+        name = "btn_quiz_continue" if continue_ else "btn_quiz_start"
+        text = self.common(name) or ("Продолжить" if continue_ else "Начать тест")
+        return [[Button(text, callback=f"qs:{product.key}")]]
+
+    def quiz_offer_keyboard(self, tg_id: int, product: Product, owned: set[str] | None = None) -> Keyboard:
+        """Под продажей после теста: [Посмотреть, что внутри] и [Оплатить — 990 ₽]. Пусто — купить нельзя."""
+        pay = self.pay_keyboard(tg_id, product, owned)
+        if not pay:
+            return []
+        return ([[self.look_button(product)]] if product.preview_album else []) + pay
+
+    def quiz_offer_text(self, product: Product, type_key: str) -> str:
+        """Продажа под тип: «В планере для тебя…» (texts.type_<тип>_offer) + короткий список того, что ещё
+        внутри (quiz.offer_stack; пункты, уже названные в абзаце типа, пропускаются) + texts.type_buy."""
+        q = product.quiz
+        offer = self.ptext(product, f"type_{type_key}_offer").strip()
+        seen = visible_text(offer).lower()
+        base = self._pbase(product)
+        items = [self._fmt(it.text, base) for it in q.stack if not (it.skip_if and it.skip_if.lower() in seen)]
+        parts = [offer]
+        if items:
+            head = self._fmt(q.stack_head, base)
+            parts.append((head + "\n" if head else "") + "\n".join(f"• {x}" for x in items))
+        buy = self.ptext(product, "type_buy").strip()
+        if buy:
+            parts.append(buy)
+        return "\n\n".join(p for p in parts if p)
+
+    def quiz_diag_text(self, product: Product, row) -> str:
+        """Диагноз: «Твой тип — «…»», баллы по блокам, пояснение (везде ≤ 2 / два типа вровень) и
+        texts.type_<тип>_diag — узнавание и «✍️ Сделай сегодня». Без оффера."""
+        q = product.quiz
+        type_key = row["result"]
+        scores = q.scores(row["answers"])
+        _, _, low = q.outcome(scores)
+        tied = row["tie"].split(",") if row["tie"] else []
+        name = self._type_name(product, type_key)
+        lines = [self.qtext(product, "result_head", type=name), self.quiz_scores_line(product, scores)]
+        if low and self.qtext(product, "low_note", type=name):
+            lines.append(self.qtext(product, "low_note", type=name))
+        if len(tied) == 2:
+            other = next(t for t in tied if t != type_key)
+            note = self.qtext(product, "tie_two_note", type=name, other=self._type_name(product, other))
+            if note:
+                lines.append(note)
+        return "\n".join(lines) + "\n\n" + self.ptext(product, f"type_{type_key}_diag").strip()
+
+    def quiz_tie_text(self, product: Product, row) -> tuple[str, Keyboard]:
+        q = product.quiz
+        tied = row["tie"].split(",")
+        scores = q.scores(row["answers"])
+        top = scores[q.block_of_type(tied[0]).letter]
+        per_block = max(sum(1 for x in q.questions if x.block == b.letter) for b in q.blocks)
+        names = [f"«{self._type_name(product, t)}»" for t in tied]
+        head = self.qtext(product, "tie_question", count=QUIZ_COUNT_RU.get(len(tied), f"{len(tied)} типа"),
+                          types=join_ru(names), score=top, max=per_block * max(a.value for a in q.answers),
+                          scores=self.quiz_scores_line(product, scores))
+        portraits = "\n".join(f"<b>«{self._type_name(product, t)}»</b> — {lower_first(q.block_of_type(t).portrait)}"
+                              for t in tied)
+        kb = [[Button(self._type_name(product, t), callback=f"qt:{product.key}:{t}")] for t in tied]
+        return f"{head}\n\n{portraits}", kb
+
+    async def _strip_keyboard(self, tg_id: int, message_id: int | None) -> None:
+        """Убрать кнопки у прошлого сообщения теста (best effort: его кнопки и так безопасны)."""
+        if not message_id:
+            return
+        try:
+            await self.m.remove_keyboard(tg_id, message_id)
+        except Exception:  # noqa: BLE001 — косметика, не должна ломать тест
+            log.exception("Не удалось убрать кнопки у сообщения %s", message_id)
+
+    async def _quiz_show(self, tg_id: int, product: Product, text: str, kb: Keyboard,
+                         edit_mid: int | None, old_mid: int | None) -> str:
+        """Показать сообщение теста: нажали кнопку (edit_mid) — меняем это же сообщение; написали словом,
+        «Продолжить» или правка не удалась — новое сообщение, а у старого убираем кнопки."""
+        key = product.key
+        if edit_mid:
+            res = await self.m.edit_text(tg_id, edit_mid, text, kb)
+            if res == OK:
+                if old_mid and old_mid != edit_mid:
+                    await self._strip_keyboard(tg_id, old_mid)
+                self.db.quiz_set_msg(tg_id, key, edit_mid, self.now())
+                return OK
+            if res == BLOCKED:
+                self._send_result(tg_id, res)
+                return res
+        if old_mid and old_mid != edit_mid:
+            await self._strip_keyboard(tg_id, old_mid)
+        res, mid = await self.m.send_text_id(tg_id, text, kb)
+        self._send_result(tg_id, res)
+        if res == OK:
+            self.db.quiz_set_msg(tg_id, key, mid, self.now())
+        return res
+
+    async def _quiz_entry(self, tg_id: int, product: Product, is_new: bool) -> None:
+        """/start продукта с самотестом. Не начинал — приветствие с одной кнопкой [Начать тест]; тест идёт —
+        текущий вопрос новым сообщением; ничья не выбрана — выбор типа; пройден — результат ещё раз."""
+        key = product.key
+        row = self.db.get_quiz(tg_id, key)
+        if row and row["finished_at"]:
+            if row["result"]:
+                await self._quiz_result(tg_id, product, row, None, row["msg_id"])
+            else:
+                text, kb = self.quiz_tie_text(product, row)
+                await self._quiz_show(tg_id, product, text, kb, None, row["msg_id"])
+            return
+        if row:
+            await self._quiz_show(tg_id, product, self.quiz_question_text(product, row["step"]),
+                                  self.quiz_keyboard(product, row["step"]), None, row["msg_id"])
+            return
+        text = product.quiz.intro
+        if self.s.consent_mode == "click":
+            if not self._consented(tg_id, key):
+                text += "\n\n" + self.common("quiz_consent_text")
+        elif is_new and (self.s.offer_url or self.s.privacy_url) and self.common("legal_notice"):
+            text += "\n\n" + self.common("legal_notice")
+        res = await self.m.send_text(tg_id, text.strip(), self.quiz_start_keyboard(product))
+        self._send_result(tg_id, res)
+        if self.s.consent_mode != "click" and is_new:
+            self.schedule_followups(tg_id, product, self.now())   # notice: лид — с /start, как раньше с PDF
+
+    async def _quiz_guard(self, tg_id: int, product: Product) -> bool:
+        """Можно ли сейчас проходить тест: купил — «уже есть», продажи закрыты — «закрыты» (сообщение отправлено)."""
+        if product.key in self.db.owned_products(tg_id):
+            await self.m.send_text(tg_id, self.common("already_owned", title=product.title))
+            return False
+        if not product.is_on_sale(self.today()):
+            await self._unavailable(tg_id, product)
+            return False
+        return True
+
+    async def quiz_start(self, tg_id: int, key: str, message_id: int | None = None) -> str | None:
+        """[Начать тест] в приветствии, [Начать тест] / [Продолжить] под дожимом. Нажатие = согласие.
+        Возвращает текст всплывающей подсказки (или None)."""
+        product = self.catalog.get(key)
+        if not product or not product.quiz or not await self._quiz_guard(tg_id, product):
+            return None
+        async with self._quiz_lock(tg_id, key):
+            now = self.now()
+            row = self.db.get_quiz(tg_id, key)
+            if row is None:
+                first = not self._consented(tg_id, key)
+                self.db.add_lead(tg_id, key, now)
+                self.db.log_event(tg_id, key, "consent", now)
+                self.db.start_quiz(tg_id, key, now)
+                self.db.log_event(tg_id, key, "quiz_start", now)
+                if first:
+                    self.schedule_followups(tg_id, product, now)
+                await self._quiz_show(tg_id, product, self.quiz_question_text(product, 0),
+                                      self.quiz_keyboard(product, 0), None, None)
+                return None
+            if row["finished_at"]:
+                if not row["result"]:
+                    text, kb = self.quiz_tie_text(product, row)
+                    await self._quiz_show(tg_id, product, text, kb, None, row["msg_id"])
+                    return None
+                return self.common("quiz_toast_done", type=self._type_name(product, row["result"])) or None
+            if row["msg_id"] and now - row["updated_at"] < QUIZ_REPEAT_SEC:
+                return self.common("quiz_toast_here") or None   # двойное нажатие: вопрос только что пришёл
+            await self._quiz_show(tg_id, product, self.quiz_question_text(product, row["step"]),
+                                  self.quiz_keyboard(product, row["step"]), None, row["msg_id"])
+            return None
+
+    async def quiz_answer(self, tg_id: int, key: str, step: int | None, value: int,
+                          message_id: int | None = None) -> str | None:
+        """Ответ на вопрос step (None — на текущий: ответ словом). Шаг не совпал — старая кнопка или двойное
+        нажатие: ничего не меняем, подсказка «этот вопрос уже позади»."""
+        product = self.catalog.get(key)
+        q = product.quiz if product else None
+        if not q or q.answer_by_value(value) is None or not await self._quiz_guard(tg_id, product):
+            return None
+        async with self._quiz_lock(tg_id, key):
+            row = self.db.get_quiz(tg_id, key)
+            if not row:
+                return None
+            step = row["step"] if step is None else step
+            if (row["finished_at"] or row["step"] != step
+                    or not self.db.quiz_answer(tg_id, key, step, value, self.now())):
+                return self.common("quiz_toast_stale") or None
+            # меняем только текущее сообщение теста; нажатие под другим сообщением — ответ новым сообщением
+            message_id = message_id if message_id and message_id == row["msg_id"] else None
+            if step + 1 < q.total:
+                await self._quiz_show(tg_id, product, self.quiz_question_text(product, step + 1),
+                                      self.quiz_keyboard(product, step + 1), message_id, row["msg_id"])
+                return None
+            await self._quiz_finish(tg_id, product, message_id, row["msg_id"])
+            return None
+
+    async def _quiz_finish(self, tg_id: int, product: Product, edit_mid: int | None, old_mid: int | None) -> None:
+        q, key, now = product.quiz, product.key, self.now()
+        row = self.db.get_quiz(tg_id, key)
+        result, tied, low = q.outcome(q.scores(row["answers"]))
+        self.db.quiz_finish(tg_id, key, now, result, ",".join(tied) or None)
+        self.db.log_event(tg_id, key, "quiz_done", now)
+        if low:
+            self.db.log_event(tg_id, key, "quiz_low", now)
+        row = self.db.get_quiz(tg_id, key)
+        if tied:
+            self.db.log_event(tg_id, key, "quiz_tie", now)
+            text, kb = self.quiz_tie_text(product, row)
+            await self._quiz_show(tg_id, product, text, kb, edit_mid, old_mid)
+            return
+        await self._quiz_result(tg_id, product, row, edit_mid, old_mid)
+
+    async def quiz_pick(self, tg_id: int, key: str, type_key: str, message_id: int | None = None) -> str | None:
+        """Выбор типа при ничьей (кнопка или название типа словом) — один раз."""
+        product = self.catalog.get(key)
+        if not product or not product.quiz or not await self._quiz_guard(tg_id, product):
+            return None
+        async with self._quiz_lock(tg_id, key):
+            row = self.db.get_quiz(tg_id, key)
+            if (not row or not row["tie"] or row["result"] or type_key not in row["tie"].split(",")
+                    or not self.db.quiz_pick(tg_id, key, type_key, self.now())):
+                return self.common("quiz_toast_stale") or None
+            self.db.log_event(tg_id, key, "quiz_pick", self.now())
+            # выбор под вопросом о ничьей — диагноз в том же сообщении; под дожимом — новым сообщением
+            message_id = message_id if message_id and message_id == row["msg_id"] else None
+            await self._quiz_result(tg_id, product, self.db.get_quiz(tg_id, key), message_id, row["msg_id"])
+            return None
+
+    async def _quiz_result(self, tg_id: int, product: Product, row, edit_mid: int | None,
+                           old_mid: int | None) -> None:
+        """Три сообщения подряд: 1) диагноз без кнопок, 2) PDF самотеста без кнопки, 3) продажа под тип с
+        [Посмотреть, что внутри] и [Оплатить]. Купившему (или после конца продаж) третьего нет."""
+        type_key = row["result"]
+        if not product.type_by_key(type_key):
+            log.error("Самотест %s: тип %r не найден", product.key, type_key)
+            return
+        if not self.db.has_event(tg_id, product.key, f"quiz_type_{type_key}"):
+            self.db.log_event(tg_id, product.key, f"quiz_type_{type_key}", self.now())
+        if await self._quiz_show(tg_id, product, self.quiz_diag_text(product, row), [], edit_mid, old_mid) == BLOCKED:
+            return
+        lm = product.lead_magnet
+        if lm and lm.exists:
+            res = await self.m.send_file(tg_id, lm, self.qtext(product, "pdf_caption") or lm.caption)
+            self._send_result(tg_id, res)
+            if res == BLOCKED:
+                return
+            if res == OK:
+                self.db.mark_magnet_sent(tg_id, product.key)
+        elif lm:
+            log.warning("Нет файла лид-магнита: %s", lm.path)
+        kb = self.quiz_offer_keyboard(tg_id, product)
+        if not kb:
+            return
+        res = await self.m.send_text(tg_id, self.quiz_offer_text(product, type_key), kb)
+        self._send_result(tg_id, res)
+
+    def _quiz_followup(self, tg_id: int, product: Product, fu: Followup, owned: set[str]) -> tuple[str, Keyboard]:
+        """Дожим by_quiz по состоянию теста: не начал → [Начать тест]; бросил на вопросе N → [Продолжить];
+        прошёл → [Посмотреть, что внутри] [Оплатить] (ничья не выбрана — ещё и кнопки типов вровень)."""
+        q = product.quiz
+        row = self.db.get_quiz(tg_id, product.key)
+        extra = dict(total=q.total, n=1)
+        if row and row["finished_at"]:
+            state = "done"
+            kb: Keyboard = []
+            if row["tie"] and not row["result"]:
+                kb = [[Button(self._type_name(product, t), callback=f"qt:{product.key}:{t}")]
+                      for t in row["tie"].split(",")]
+            pay = self.quiz_offer_keyboard(tg_id, product, owned)
+            kb = kb + pay if pay else []
+        elif row and row["step"] > 0:
+            state = "in_progress"
+            extra["n"] = row["step"] + 1
+            kb = self.quiz_start_keyboard(product, continue_=True)
+        else:
+            state = "not_started"
+            kb = self.quiz_start_keyboard(product)
+        return self.followup_text(product, fu, fu.by_quiz[state], **extra), kb
+
+    async def _quiz_from_text(self, tg_id: int, text: str | None) -> bool:
+        """Человек написал «да», «нет», «иногда» во время теста — ответ на текущий вопрос; написал название
+        типа, пока ждём выбора при ничьей, — выбор. True — сообщение обработано."""
+        rows = self.db.quizzes_of(tg_id)
+        if not rows:
+            return False
+        owned = self.db.owned_products(tg_id)
+        norm = normalize_word(text or "")
+        for row in rows:
+            product = self.catalog.get(row["product_key"])
+            if not product or not product.quiz or product.key in owned or not product.is_on_sale(self.today()):
+                continue
+            if row["finished_at"] is None:
+                a = product.quiz.answer_by_word(text)
+                if a:
+                    self.db.log_event(tg_id, product.key, "quiz_text_answer", self.now())
+                    await self.quiz_answer(tg_id, product.key, None, a.value)
+                    return True
+            elif row["tie"] and not row["result"]:
+                t = next((t for t in product.types if t.word == norm and t.key in row["tie"].split(",")), None)
+                if t:
+                    await self.quiz_pick(tg_id, product.key, t.key)
+                    return True
+        return False
 
     # ---------------------------------------------------------- stats
     def stats_text(self, include_test: bool = False) -> str:
@@ -984,6 +1550,39 @@ class Funnel:
                     "AND e.event LIKE 'followup_%' AND e.created_at<=o.paid_at)", (key,))
                 steps = ", ".join(f"№{i + 1} — {n}" for i, n in enumerate(sent))
                 lines.append(f"  Дожимы отправлено: {steps}; «Не напоминать»: {stops}; оплат после дожима: {after}")
+            people = lambda ev: cnt("SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND event=?",  # noqa: E731
+                                    (key, ev))
+            if p.types:
+                lines.append("  Нажали «мой тип» (людей): " + ", ".join(f"{t.button} — {people(f'type_{t.key}')}"
+                                                                     for t in p.types))
+            if p.preview_album or p.texts.get("faq"):
+                lines.append(f"  Смотрели альбом: {people('preview_album')}; экран оплаты: {people('pay_screen')}; "
+                             f"«Вопросы и возврат»: {people('faq')} (людей)")
+            if p.quiz:
+                started = cnt("SELECT COUNT(*) FROM quiz WHERE product_key=?", (key,))
+                done = cnt("SELECT COUNT(*) FROM quiz WHERE product_key=? AND finished_at IS NOT NULL", (key,))
+                done_pct = f" ({done / started * 100:.0f}%)" if started else ""
+                by_type = {r["result"]: r["c"] for r in self.db.q(
+                    "SELECT result, COUNT(*) c FROM quiz WHERE product_key=? AND result IS NOT NULL GROUP BY result",
+                    (key,))}
+                waiting = cnt("SELECT COUNT(*) FROM quiz WHERE product_key=? AND finished_at IS NOT NULL "
+                              "AND result IS NULL", (key,))
+                paid_after = cnt(
+                    "SELECT COUNT(*) FROM quiz q WHERE q.product_key=? AND q.finished_at IS NOT NULL AND EXISTS "
+                    "(SELECT 1 FROM orders o WHERE o.tg_id=q.tg_id AND o.status='paid'"
+                    f"{test_filter.replace('is_test', 'o.is_test')} "
+                    "AND (',' || o.items || ',') LIKE ('%,' || q.product_key || ',%'))", (key,))
+                q_conv = f"{paid_after / done * 100:.1f}%" if done else "—"
+                lines += [
+                    f"  Самотест в боте: начали {started}, прошли {done}{done_pct}, бросили {started - done}",
+                    "  Типы по итогам теста (людей): "
+                    + ", ".join(f"{self._type_name(p, b.type_key)} — {by_type.get(b.type_key, 0)}"
+                                for b in p.quiz.blocks)
+                    + (f"; из них «везде ≤ {p.quiz.low_max}»: {people('quiz_low')}" if p.quiz.low_type else "")
+                    + f"; ничья → выбрали сами: {people('quiz_pick')}"
+                    + (f", ещё не выбрали: {waiting}" if waiting else ""),
+                    f"  Конверсия «прошёл тест → оплатил»: {paid_after} из {done} ({q_conv})",
+                ]
 
         # доп. продажи
         b_rows = self.db.q(f"SELECT amount, base_amount, paid_at FROM orders WHERE status='paid' AND kind='bundle'{test_filter}")

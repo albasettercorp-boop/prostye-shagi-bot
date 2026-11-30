@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import html
 import logging
 import os
 import re
@@ -39,6 +40,24 @@ HASH_ALGOS = ("md5", "ripemd160", "sha1", "sha256", "sha384", "sha512")
 #   link — только по ссылке ?start=<ключ> (из автоответа или шапки профиля); меню продуктов не показывается
 #   menu — старый режим: /start без параметра показывает меню выбора продукта
 START_MODES = ("link", "menu")
+
+# Кнопки «мой тип» (products.<ключ>.types): ключ типа входит в callback_data «type:<продукт>:<тип>».
+# 5 + 32 + 1 + 16 = 54 байта — меньше лимита Telegram 64.
+TYPE_KEY_RE = re.compile(r"^[a-z0-9_]{1,16}$")
+# Кнопки под дожимом: pay — «Оплатить» (+ «Посмотреть, что внутри», если есть preview_album);
+# types — кнопки типов продукта, «Посмотреть, что внутри» (или «Оплатить») и «Не напоминать».
+FOLLOWUP_BUTTONS = ("pay", "types")
+# Telegram: подпись к фото — 0-1024 знака после разбора разметки; альбом — 2-10 фото
+# https://core.telegram.org/bots/api#sendphoto , https://core.telegram.org/bots/api#sendmediagroup
+TG_CAPTION_MAX = 1024
+TG_TEXT_MAX = 4096
+ALBUM_MIN, ALBUM_MAX = 2, 10
+# Самотест в боте (products.<ключ>.quiz). callback_data: «q:<продукт>:<шаг>:<ответ>» — 2 + 32 + 1 + 2 + 1 + 1 = 39 байт,
+# «qt:<продукт>:<тип>» — 3 + 32 + 1 + 16 = 52 байта, «qs:<продукт>» — 35 байт. Лимит Telegram — 64.
+QUIZ_MAX_QUESTIONS = 50
+QUIZ_STATES = ("not_started", "in_progress", "done")   # варианты дожима followups[].by_quiz
+# Запас под строку «Продажи … открыты до …», которую бот сам добавляет к дожиму за 7 дней до sale_until
+SALE_NOTE_RESERVE = 100
 
 
 class ConfigError(Exception):
@@ -225,13 +244,21 @@ class Followup:
     - day: N + at: "ЧЧ:ММ"    — на N-й календарный день после лид-магнита в это время;
     - on_date: ГГГГ-ММ-ДД + at — в конкретную дату (только тем, кто взял лид-магнит
       не позже чем за min_days_after_lead дней до неё, чтобы не наслаиваться на цепочку).
-    Тихие часы (QUIET_HOURS) соблюдаются всегда."""
+    Тихие часы (QUIET_HOURS) соблюдаются всегда.
+    photo — дожим уходит фото с подписью text (до 1024 знаков); нет файла — уходит просто текстом.
+    buttons — pay (по умолчанию) или types (кнопки «мой тип», см. Product.types).
+    by_quiz — если у продукта есть самотест (quiz): текст по состоянию теста — not_started (не ответил ни на один
+    вопрос), in_progress (бросил на вопросе {n} из {total}), done (прошёл). text и buttons тогда — запасной
+    вариант, если quiz из продукта уберут."""
     text: str
     delay_minutes: int | None = None
     day: int | None = None
     at: tuple[int, int] | None = None
     on_date: date | None = None
     min_days_after_lead: int = 5
+    photo: FileSpec | None = None
+    buttons: str = "pay"
+    by_quiz: dict[str, str] | None = None
 
     @property
     def order_key(self) -> tuple[int, int]:
@@ -273,6 +300,109 @@ class CareStep:
 
 
 @dataclass
+class ProductType:
+    """Кнопка «мой тип» под дожимом: нажатие (или то же слово, написанное в чат) — текст texts.type_<key>."""
+    key: str
+    button: str
+
+    @property
+    def word(self) -> str:
+        return normalize_word(self.button)
+
+
+@dataclass
+class QuizAnswer:
+    """Вариант ответа: кнопка под вопросом и слова, которые человек может написать вместо нажатия."""
+    value: int
+    button: str
+    words: list[str]    # уже нормализованы (normalize_word)
+
+
+@dataclass
+class QuizBlock:
+    """Блок самотеста (А, Б, В, Г) → тип продукта. portrait — строка «ты из тех, кто…» для выбора при ничьей."""
+    letter: str
+    type_key: str
+    portrait: str
+
+
+@dataclass
+class QuizQuestion:
+    block: str
+    text: str
+
+
+@dataclass
+class QuizStackItem:
+    """Строка списка «что ещё внутри» в продающем сообщении после теста. Не показывается, если skip_if уже
+    встречается в абзаце типа (texts.type_<тип>_offer) — чтобы одно и то же не повторялось в одном сообщении."""
+    text: str
+    skip_if: str = ""
+
+
+@dataclass
+class Quiz:
+    """Самотест кнопками внутри бота (products.<ключ>.quiz).
+    Подсчёт: сумма баллов блока; везде ≤ low_max → low_type; один максимум → его тип;
+    ничья 2–4 типов → человек выбирает кнопкой (у двух типов — подсказка «сделай оба действия»)."""
+    intro: str
+    answers: list[QuizAnswer]
+    blocks: list[QuizBlock]
+    questions: list[QuizQuestion]
+    texts: dict[str, str] = field(default_factory=dict)
+    hint: str = ""                       # курсивом под первым вопросом
+    low_max: int | None = None
+    low_type: str | None = None
+    stack_head: str = ""
+    stack: list[QuizStackItem] = field(default_factory=list)
+
+    @property
+    def total(self) -> int:
+        return len(self.questions)
+
+    def answer_by_value(self, value: int) -> QuizAnswer | None:
+        return next((a for a in self.answers if a.value == value), None)
+
+    def answer_by_word(self, text: str | None) -> QuizAnswer | None:
+        norm = normalize_word(text or "")
+        if not norm:
+            return None
+        return next((a for a in self.answers if norm in a.words), None)
+
+    def block(self, letter: str) -> QuizBlock | None:
+        return next((b for b in self.blocks if b.letter == letter), None)
+
+    def block_of_type(self, type_key: str) -> QuizBlock | None:
+        return next((b for b in self.blocks if b.type_key == type_key), None)
+
+    def scores(self, answers: str) -> dict[str, int]:
+        """Сумма баллов по блокам (буква блока → сумма). answers — строка цифр в порядке вопросов."""
+        out = {b.letter: 0 for b in self.blocks}
+        for q, ch in zip(self.questions, answers):
+            out[q.block] += int(ch)
+        return out
+
+    def outcome(self, scores: dict[str, int]) -> tuple[str | None, list[str], bool]:
+        """(тип или None при ничьей, типы вровень, «везде ≤ low_max»). Правила — как в PDF самотеста:
+        сначала «везде 2 балла и меньше» → low_type, потом один лидер, потом ничья."""
+        top = max(scores.values()) if scores else 0
+        if self.low_type and self.low_max is not None and top <= self.low_max:
+            return self.low_type, [], True
+        leaders = [b.type_key for b in self.blocks if scores[b.letter] == top]
+        if len(leaders) == 1:
+            return leaders[0], [], False
+        return None, leaders, False
+
+
+@dataclass
+class PreviewAlbum:
+    """Альбом превью (2-10 фото) перед экраном оплаты: показывается один раз на человека.
+    Подпись — у первого фото."""
+    photos: list[FileSpec]
+    caption: str = ""
+
+
+@dataclass
 class Release:
     """Сообщение покупателям о выходе новых материалов (админ-команда /notify_release)."""
     text: str
@@ -281,8 +411,15 @@ class Release:
 
 
 def normalize_word(text: str) -> str:
-    """«Анти-слив!» -> «АНТИСЛИВ»: верхний регистр, Ё=Е, только буквы и цифры."""
+    """«Анти-слив!» -> «АНТИСЛИВ»: верхний регистр, Ё=Е, только буквы и цифры
+    (кавычки, пробелы, дефисы и знаки препинания не мешают)."""
     return re.sub(r"[^0-9A-ZА-Я]", "", text.upper().replace("Ё", "Е"))
+
+
+def visible_len(text: str) -> int:
+    """Длина текста так, как её считает Telegram: без HTML-тегов, с раскрытыми &amp; и т. п., в UTF-16."""
+    plain = html.unescape(re.sub(r"<[^<>]*>", "", text or ""))
+    return len(plain.encode("utf-16-le")) // 2
 
 
 def _parse_time(value: Any, where: str) -> tuple[int, int]:
@@ -318,6 +455,9 @@ class Product:
     paid: FileSpec
     texts: dict[str, str]
     paid_extra: list[FileSpec] = field(default_factory=list)  # доп. файлы после основного (форматы, бонусы)
+    types: list[ProductType] = field(default_factory=list)    # кнопки «мой тип» (texts.type_<key>)
+    preview_album: PreviewAlbum | None = None                 # альбом превью перед экраном оплаты
+    quiz: Quiz | None = None                                  # самотест кнопками в боте вместо выдачи PDF на /start
     care_start: date | None = None  # день 1 отсчёта after_days, если куплено раньше этой даты
     followups: list[Followup] = field(default_factory=list)
     bundle: Bundle | None = None
@@ -335,6 +475,9 @@ class Product:
         if self.sale_until and today > self.sale_until:
             return False
         return True
+
+    def type_by_key(self, key: str) -> ProductType | None:
+        return next((t for t in self.types if t.key == key), None)
 
     def text(self, name: str, **fmt: Any) -> str:
         raw = self.texts.get(name, "")
@@ -367,6 +510,13 @@ class Catalog:
             if p.code_word and normalize_word(p.code_word) == norm:
                 return p
         return None
+
+    def by_type_word(self, text: str | None) -> list[tuple[Product, ProductType]]:
+        """Человек сам написал название типа («туман», «Стёкло», "«Тишина»") — все продукты с таким типом."""
+        norm = normalize_word(text or "")
+        if not norm:
+            return []
+        return [(p, t) for p in self.products.values() for t in p.types if t.word == norm]
 
     def get(self, key: str | None) -> Product | None:
         if not key:
@@ -420,15 +570,38 @@ def _file(raw: dict | None, where: str, root: Path) -> FileSpec | None:
     return FileSpec(path=p, filename=str(raw.get("filename") or p.name), caption=str(raw.get("caption") or ""))
 
 
-def _parse_followups(items: list, where: str, sale_until: date | None) -> list[Followup]:
+def _photo(raw: Any, where: str, root: Path) -> FileSpec:
+    p = Path(str(raw))
+    if not p.is_absolute():
+        p = root / p
+    if p.suffix.lower() not in (".png", ".jpg", ".jpeg"):
+        raise ConfigError(f"{where}: фото — .png или .jpg, сейчас: {raw!r}")
+    return FileSpec(path=p, filename=p.name)
+
+
+def _parse_followups(items: list, where: str, sale_until: date | None, root: Path = PROJECT_ROOT) -> list[Followup]:
     followups: list[Followup] = []
     for i, fu in enumerate(items):
         w = f"{where}.followups[{i}]"
         if not isinstance(fu, dict):
             raise ConfigError(f"{w}: ожидается блок с полями")
         text = str(fu.get("text") or "")
-        if not text.strip():
+        by_quiz = None
+        if fu.get("by_quiz") is not None:
+            raw_bq = fu["by_quiz"]
+            if not isinstance(raw_bq, dict) or set(map(str, raw_bq)) != set(QUIZ_STATES):
+                raise ConfigError(f"{w}.by_quiz: нужны ровно {', '.join(QUIZ_STATES)}")
+            by_quiz = {str(k): str(v or "").strip() for k, v in raw_bq.items()}
+            empty = [k for k, v in by_quiz.items() if not v]
+            if empty:
+                raise ConfigError(f"{w}.by_quiz: пустой текст {', '.join(empty)}")
+        if not text.strip() and not by_quiz:
             raise ConfigError(f"{w}: пустой text")
+        photo = _photo(fu["photo"], f"{w}.photo", root) if fu.get("photo") else None
+        buttons = str(fu.get("buttons") or "pay").strip().lower()
+        if buttons not in FOLLOWUP_BUTTONS:
+            raise ConfigError(f"{w}.buttons: {' или '.join(FOLLOWUP_BUTTONS)}, сейчас: {buttons!r}")
+        extra = dict(photo=photo, buttons=buttons, by_quiz=by_quiz)
         kinds = [k for k in ("delay_minutes", "day", "on_date") if fu.get(k) is not None]
         if len(kinds) != 1:
             raise ConfigError(f"{w}: нужно ровно одно из delay_minutes, day (+ at) или on_date (+ at)")
@@ -440,14 +613,14 @@ def _parse_followups(items: list, where: str, sale_until: date | None) -> list[F
                 raise ConfigError(f"{w}: delay_minutes должно быть > 0")
             if at:
                 raise ConfigError(f"{w}: at не используется вместе с delay_minutes")
-            followups.append(Followup(text=text, delay_minutes=delay))
+            followups.append(Followup(text=text, delay_minutes=delay, **extra))
         elif kind == "day":
             day = int(fu["day"])
             if day < 1:
                 raise ConfigError(f"{w}: day должно быть >= 1 (1 = завтра)")
             if not at:
                 raise ConfigError(f"{w}: для day нужно время at: \"ЧЧ:ММ\"")
-            followups.append(Followup(text=text, day=day, at=at))
+            followups.append(Followup(text=text, day=day, at=at, **extra))
         else:
             d = _parse_date(fu["on_date"], f"{w}.on_date")
             if not at:
@@ -457,7 +630,7 @@ def _parse_followups(items: list, where: str, sale_until: date | None) -> list[F
                 raise ConfigError(f"{w}: min_days_after_lead должно быть >= 1")
             if sale_until and d > sale_until:
                 raise ConfigError(f"{w}: on_date {d} позже sale_until {sale_until} — продажи уже закрыты")
-            followups.append(Followup(text=text, on_date=d, at=at, min_days_after_lead=min_days))
+            followups.append(Followup(text=text, on_date=d, at=at, min_days_after_lead=min_days, **extra))
     followups.sort(key=lambda x: x.order_key)
     last_day = max([f.day for f in followups if f.day] +
                    [-(-f.delay_minutes // 1440) for f in followups if f.delay_minutes] + [0])
@@ -548,7 +721,16 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
                 raise ConfigError(f"{where}.release: пустой text")
             release = Release(text=str(r["text"]).strip(), send_file=bool(r.get("send_file", True)),
                               force=bool(r.get("force", True)))
-        followups = _parse_followups(raw.get("followups") or [], where, sale_until)
+        followups = _parse_followups(raw.get("followups") or [], where, sale_until, root)
+        texts = {str(k): str(v) for k, v in (raw.get("texts") or {}).items()}
+        types = _parse_types(raw.get("types"), where, texts)
+        preview_album = _parse_album(raw.get("preview_album"), where, root)
+        quiz = _parse_quiz(raw.get("quiz"), where, types, texts)
+        for i, fu in enumerate(followups):
+            if fu.buttons == "types" and not types:
+                raise ConfigError(f"{where}.followups: дожим с buttons: types, а у продукта нет types")
+            if fu.by_quiz and not quiz and not fu.text.strip():
+                raise ConfigError(f"{where}.followups[{i}]: by_quiz без quiz у продукта — нужен обычный text")
 
         title = str(raw["title"])
         products[key] = Product(
@@ -563,8 +745,11 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
             paid=paid,
             paid_extra=paid_extra,
             care_start=care_start or None,
-            texts={str(k): str(v) for k, v in (raw.get("texts") or {}).items()},
+            texts=texts,
             followups=followups,
+            types=types,
+            preview_album=preview_album,
+            quiz=quiz,
             bundle=bundle,
             upsell=upsell,
             active=bool(raw.get("active", True)),
@@ -621,6 +806,38 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
         if norm in seen:
             raise ConfigError(f"Кодовое слово {p.code_word!r} у {seen[norm]} и {p.key}")
         seen[norm] = p.key
+    # Название типа, написанное в чат, не должно совпадать с кодовым словом (кодовое слово важнее)
+    for p in products.values():
+        for t in p.types:
+            if t.word in seen:
+                raise ConfigError(f"products.{p.key}.types: «{t.button}» совпадает с кодовым словом {seen[t.word]}")
+    # Ответ на вопрос самотеста словом («да», «нет», «иногда») не должен совпадать с кодовым словом или типом
+    type_words = {t.word: p.key for p in products.values() for t in p.types}
+    for p in products.values():
+        for a in (p.quiz.answers if p.quiz else []):
+            for wd in a.words:
+                if wd in seen:
+                    raise ConfigError(f"products.{p.key}.quiz.answers: «{wd}» совпадает с кодовым словом {seen[wd]}")
+                if wd in type_words:
+                    raise ConfigError(f"products.{p.key}.quiz.answers: «{wd}» совпадает с типом у {type_words[wd]}")
+
+    # Подпись к фото дожима: Telegram не примет больше 1024 знаков
+    for p in products.values():
+        sample = dict(title=p.title, short=p.short, price=f"{p.price:f}".rstrip("0").rstrip(".") + " ₽",
+                      sale_until="28.02", care_when="на 3-й, 7-й и 14-й день после покупки и 19 января",
+                      bot_name="", offer_url="", privacy_url="", support="")
+        for i, fu in enumerate(p.followups):
+            if not fu.photo:
+                continue
+            for raw_text in [fu.text] + list((fu.by_quiz or {}).values()):
+                try:
+                    txt = raw_text.format(**sample, n=99, total=99)
+                except (KeyError, IndexError, ValueError):
+                    txt = raw_text
+                n = visible_len(txt.strip()) + (SALE_NOTE_RESERVE if p.sale_until else 0)
+                if n > TG_CAPTION_MAX:
+                    raise ConfigError(f"products.{p.key}.followups[{i}]: подпись к фото длиннее {TG_CAPTION_MAX} "
+                                      f"знаков (~{n} с запасом под строку о конце продаж)")
 
     care_cfg = bot.get("care") or {}
     gap_days = float(care_cfg.get("min_gap_days", 3))
@@ -648,11 +865,170 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
     )
 
 
+def _parse_types(raw: Any, where: str, texts: dict[str, str]) -> list[ProductType]:
+    if not raw:
+        return []
+    if not isinstance(raw, list):
+        raise ConfigError(f"{where}.types: список вида - {{key: razgon, button: \"Разгон\"}}")
+    out: list[ProductType] = []
+    words: set[str] = set()
+    for i, item in enumerate(raw):
+        w = f"{where}.types[{i}]"
+        if not isinstance(item, dict):
+            raise ConfigError(f"{w}: ожидается блок key + button")
+        key = str(item.get("key") or "").strip()
+        button = str(item.get("button") or "").strip()
+        if not TYPE_KEY_RE.match(key):
+            raise ConfigError(f"{w}.key: только a-z 0-9 _ (до 16 символов), сейчас: {key!r}")
+        if not button or not normalize_word(button):
+            raise ConfigError(f"{w}.button: нужна надпись кнопки (это же слово человек может написать в чат)")
+        if any(t.key == key for t in out):
+            raise ConfigError(f"{w}.key: тип {key!r} уже есть")
+        t = ProductType(key=key, button=button)
+        if t.word in words:
+            raise ConfigError(f"{w}.button: «{button}» уже есть у другого типа")
+        words.add(t.word)
+        whole = texts.get(f"type_{key}", "").strip()
+        diag, offer = texts.get(f"type_{key}_diag", "").strip(), texts.get(f"type_{key}_offer", "").strip()
+        if not whole and not (diag and offer):
+            raise ConfigError(f"{where}.texts.type_{key}: нет текста для типа «{button}» "
+                              f"(нужен type_{key} или пара type_{key}_diag + type_{key}_offer)")
+        if whole and (diag or offer):
+            raise ConfigError(f"{where}.texts: для типа «{button}» задан и type_{key}, и type_{key}_diag/_offer — "
+                              f"оставь что-то одно")
+        out.append(t)
+    return out
+
+
+def _parse_quiz(raw: Any, where: str, types: list[ProductType], texts: dict[str, str]) -> Quiz | None:
+    """products.<ключ>.quiz — самотест кнопками. Проверяем всё, что может сломать прохождение."""
+    if not raw:
+        return None
+    w = f"{where}.quiz"
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{w}: блок с полями intro, answers, blocks, questions")
+    intro = str(raw.get("intro") or "").strip()
+    if not intro:
+        raise ConfigError(f"{w}.intro: нужен текст приветствия")
+    type_keys = {t.key for t in types}
+
+    answers: list[QuizAnswer] = []
+    for i, a in enumerate(raw.get("answers") or []):
+        if not isinstance(a, dict):
+            raise ConfigError(f"{w}.answers[{i}]: блок value + button + words")
+        try:
+            value = int(a.get("value"))
+        except (TypeError, ValueError) as e:
+            raise ConfigError(f"{w}.answers[{i}].value: целое число баллов") from e
+        if not 0 <= value <= 9:
+            raise ConfigError(f"{w}.answers[{i}].value: от 0 до 9 (одна цифра в базе)")
+        button = str(a.get("button") or "").strip()
+        if not button:
+            raise ConfigError(f"{w}.answers[{i}].button: нужна надпись кнопки")
+        wds = [normalize_word(str(x)) for x in (a.get("words") or [button])]
+        if not all(wds):
+            raise ConfigError(f"{w}.answers[{i}].words: в каждом слове нужны буквы или цифры")
+        answers.append(QuizAnswer(value=value, button=button, words=wds))
+    if not 2 <= len(answers) <= 5:
+        raise ConfigError(f"{w}.answers: от 2 до 5 вариантов ответа (кнопки в одну строку)")
+    if len({a.value for a in answers}) != len(answers):
+        raise ConfigError(f"{w}.answers: баллы (value) не должны повторяться")
+    all_words = [wd for a in answers for wd in a.words]
+    if len(set(all_words)) != len(all_words):
+        raise ConfigError(f"{w}.answers.words: одно слово у двух ответов")
+
+    blocks: list[QuizBlock] = []
+    for i, b in enumerate(raw.get("blocks") or []):
+        if not isinstance(b, dict):
+            raise ConfigError(f"{w}.blocks[{i}]: блок letter + type + portrait")
+        letter = str(b.get("letter") or "").strip()
+        tkey = str(b.get("type") or "").strip()
+        portrait = str(b.get("portrait") or "").strip()
+        if not letter or any(x.letter == letter for x in blocks):
+            raise ConfigError(f"{w}.blocks[{i}].letter: нужна буква блока, без повторов")
+        if tkey not in type_keys:
+            raise ConfigError(f"{w}.blocks[{i}].type: {tkey!r} нет в types продукта")
+        if any(x.type_key == tkey for x in blocks):
+            raise ConfigError(f"{w}.blocks[{i}].type: тип {tkey!r} уже у другого блока")
+        if not portrait:
+            raise ConfigError(f"{w}.blocks[{i}].portrait: нужна строка-портрет (её видно при ничьей)")
+        if not (texts.get(f"type_{tkey}_diag", "").strip() and texts.get(f"type_{tkey}_offer", "").strip()):
+            raise ConfigError(f"{where}.texts: для теста у типа {tkey!r} нужны type_{tkey}_diag (диагноз) "
+                              f"и type_{tkey}_offer (что в продукте для этого типа)")
+        blocks.append(QuizBlock(letter=letter, type_key=tkey, portrait=portrait))
+    if len(blocks) < 2:
+        raise ConfigError(f"{w}.blocks: нужно хотя бы 2 блока")
+
+    questions: list[QuizQuestion] = []
+    letters = {b.letter for b in blocks}
+    for i, q in enumerate(raw.get("questions") or []):
+        if not isinstance(q, dict):
+            raise ConfigError(f"{w}.questions[{i}]: блок block + text")
+        block, text = str(q.get("block") or "").strip(), str(q.get("text") or "").strip()
+        if block not in letters:
+            raise ConfigError(f"{w}.questions[{i}].block: {block!r} нет в blocks")
+        if not text:
+            raise ConfigError(f"{w}.questions[{i}].text: пустой вопрос")
+        questions.append(QuizQuestion(block=block, text=text))
+    if not 1 <= len(questions) <= QUIZ_MAX_QUESTIONS:
+        raise ConfigError(f"{w}.questions: от 1 до {QUIZ_MAX_QUESTIONS} вопросов, сейчас {len(questions)}")
+    empty = sorted(letters - {q.block for q in questions})
+    if empty:
+        raise ConfigError(f"{w}.questions: в блоке {', '.join(empty)} нет ни одного вопроса")
+
+    low_type = str(raw.get("low_type") or "").strip() or None
+    low_max = raw.get("low_max")
+    if (low_type is None) != (low_max is None):
+        raise ConfigError(f"{w}: low_max и low_type задаются вместе")
+    if low_type and low_type not in {b.type_key for b in blocks}:
+        raise ConfigError(f"{w}.low_type: {low_type!r} нет в blocks")
+    if low_max is not None:
+        try:
+            low_max = int(low_max)
+        except (TypeError, ValueError) as e:
+            raise ConfigError(f"{w}.low_max: целое число") from e
+
+    qtexts = {str(k): str(v) for k, v in (raw.get("texts") or {}).items()}
+    if visible_len(qtexts.get("pdf_caption", "")) > TG_CAPTION_MAX:
+        raise ConfigError(f"{w}.texts.pdf_caption: длиннее {TG_CAPTION_MAX} знаков")
+    stack_raw = raw.get("offer_stack") or {}
+    if not isinstance(stack_raw, dict):
+        raise ConfigError(f"{w}.offer_stack: блок head + items")
+    stack = []
+    for i, it in enumerate(stack_raw.get("items") or []):
+        if isinstance(it, str):
+            it = {"text": it}
+        if not isinstance(it, dict) or not str(it.get("text") or "").strip():
+            raise ConfigError(f"{w}.offer_stack.items[{i}]: нужен text")
+        stack.append(QuizStackItem(text=str(it["text"]).strip(), skip_if=str(it.get("skip_if") or "").strip()))
+    return Quiz(intro=intro, answers=answers, blocks=blocks, questions=questions, texts=qtexts,
+                hint=str(raw.get("hint") or "").strip(), low_max=low_max, low_type=low_type,
+                stack_head=str(stack_raw.get("head") or "").strip(), stack=stack)
+
+
+def _parse_album(raw: Any, where: str, root: Path) -> PreviewAlbum | None:
+    if not raw:
+        return None
+    w = f"{where}.preview_album"
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{w}: блок с полями photos и caption")
+    photos = [_photo(x, f"{w}.photos[{i}]", root) for i, x in enumerate(raw.get("photos") or [])]
+    if not ALBUM_MIN <= len(photos) <= ALBUM_MAX:
+        raise ConfigError(f"{w}.photos: в альбоме Telegram от {ALBUM_MIN} до {ALBUM_MAX} фото, сейчас {len(photos)}")
+    caption = str(raw.get("caption") or "").strip()
+    if visible_len(caption) > TG_CAPTION_MAX:
+        raise ConfigError(f"{w}.caption: длиннее {TG_CAPTION_MAX} знаков ({visible_len(caption)})")
+    return PreviewAlbum(photos=photos, caption=caption)
+
+
 def missing_files(catalog: Catalog) -> list[str]:
     out = []
     for p in catalog.products.values():
         specs = [("лид-магнит", p.lead_magnet), ("платный файл", p.paid)]
         specs += [("доп. платный файл", x) for x in p.paid_extra]
+        if p.preview_album:
+            specs += [("фото альбома превью", x) for x in p.preview_album.photos]
+        specs += [("фото дожима", f.photo) for f in p.followups if f.photo]
         for label, spec in specs:
             if spec and not spec.exists:
                 out.append(f"{p.key}: {label} — нет файла {spec.path}")

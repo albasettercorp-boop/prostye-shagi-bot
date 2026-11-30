@@ -29,6 +29,9 @@ def check(settings, catalog) -> int:
           f"(bot.start_mode: {catalog.start_mode})")
     for key, p in catalog.products.items():
         mark = "" if p.active else "  [неактивен — отвечает «скоро будет»]"
+        if p.quiz and p.active:
+            mark = (f"  [самотест в боте: {p.quiz.total} вопросов, типы: "
+                    f"{', '.join(p.type_by_key(b.type_key).button for b in p.quiz.blocks)}]")
         print(f"  deep-link: https://t.me/{settings.bot_username or '<bot>'}?start={key}{mark}")
     for p in problems:
         print(f"[!] {p}")

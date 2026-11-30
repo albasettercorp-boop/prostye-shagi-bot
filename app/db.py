@@ -102,6 +102,22 @@ CREATE TABLE IF NOT EXISTS file_cache (
     mtime   REAL NOT NULL,
     file_id TEXT NOT NULL
 );
+
+-- Самотест в боте (products.<ключ>.quiz): одна строка на человека и продукт.
+-- Миграция — этот же CREATE TABLE IF NOT EXISTS: на рабочей базе таблица появится при первом запуске новой версии.
+CREATE TABLE IF NOT EXISTS quiz (
+    tg_id       INTEGER NOT NULL,
+    product_key TEXT NOT NULL,
+    answers     TEXT NOT NULL DEFAULT '',   -- баллы по порядку вопросов, по цифре на ответ: '0121…'
+    step        INTEGER NOT NULL DEFAULT 0, -- сколько вопросов отвечено = номер текущего вопроса с 0
+    started_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL,
+    finished_at REAL,                       -- ответил на все вопросы
+    result      TEXT,                       -- ключ типа (при ничьей — после выбора)
+    tie         TEXT,                       -- типы вровень через запятую (ничья), иначе NULL
+    msg_id      INTEGER,                    -- сообщение с текущим вопросом (его и меняем)
+    PRIMARY KEY (tg_id, product_key)
+);
 """
 
 
@@ -230,6 +246,11 @@ class DB:
             "INSERT INTO events(tg_id, product_key, event, created_at) VALUES (?,?,?,?)",
             (tg_id, product_key, event, now),
         )
+
+    def has_event(self, tg_id: int, product_key: str, event: str) -> bool:
+        """Было ли у человека такое событие по продукту (например, альбом превью уже показан)."""
+        return self.one("SELECT 1 FROM events WHERE tg_id=? AND product_key=? AND event=? LIMIT 1",
+                        (tg_id, product_key, event)) is not None
 
     def last_event_at(self, tg_id: int, event: str) -> float | None:
         """Когда у человека последний раз было событие (для антиспама ответов)."""
@@ -371,6 +392,47 @@ class DB:
 
     def accept_offer(self, offer_id: int) -> None:
         self.ex("UPDATE offers SET status='accepted' WHERE id=?", (offer_id,))
+
+    # ------------------------------------------------------------ самотест (quiz)
+    def get_quiz(self, tg_id: int, product_key: str) -> sqlite3.Row | None:
+        return self.one("SELECT * FROM quiz WHERE tg_id=? AND product_key=?", (tg_id, product_key))
+
+    def start_quiz(self, tg_id: int, product_key: str, now: float) -> bool:
+        """True — тест начат сейчас (строки не было)."""
+        cur = self.ex("INSERT OR IGNORE INTO quiz(tg_id, product_key, started_at, updated_at) VALUES (?,?,?,?)",
+                      (tg_id, product_key, now, now))
+        return cur.rowcount == 1
+
+    def quiz_answer(self, tg_id: int, product_key: str, step: int, value: int, now: float) -> bool:
+        """Записать ответ на вопрос step. Атомарно: только если человек сейчас именно на этом шаге —
+        повторное нажатие старой кнопки и двойной клик ничего не меняют (False)."""
+        cur = self.ex(
+            """UPDATE quiz SET answers=answers || ?, step=step+1, updated_at=?
+               WHERE tg_id=? AND product_key=? AND step=? AND finished_at IS NULL""",
+            (str(int(value)), now, tg_id, product_key, step),
+        )
+        return cur.rowcount == 1
+
+    def quiz_finish(self, tg_id: int, product_key: str, now: float, result: str | None, tie: str | None) -> None:
+        self.ex("UPDATE quiz SET finished_at=?, result=?, tie=?, updated_at=? WHERE tg_id=? AND product_key=?",
+                (now, result, tie, now, tg_id, product_key))
+
+    def quiz_pick(self, tg_id: int, product_key: str, result: str, now: float) -> bool:
+        """Выбор типа при ничьей — один раз (повторное нажатие → False)."""
+        cur = self.ex(
+            """UPDATE quiz SET result=?, updated_at=? WHERE tg_id=? AND product_key=?
+               AND finished_at IS NOT NULL AND result IS NULL AND tie IS NOT NULL""",
+            (result, now, tg_id, product_key),
+        )
+        return cur.rowcount == 1
+
+    def quiz_set_msg(self, tg_id: int, product_key: str, msg_id: int | None, now: float) -> None:
+        self.ex("UPDATE quiz SET msg_id=?, updated_at=? WHERE tg_id=? AND product_key=?",
+                (msg_id, now, tg_id, product_key))
+
+    def quizzes_of(self, tg_id: int) -> list[sqlite3.Row]:
+        """Тесты человека, последний тронутый — первым (для ответа словом «да» / «нет»)."""
+        return self.q("SELECT * FROM quiz WHERE tg_id=? ORDER BY updated_at DESC", (tg_id,))
 
     # ------------------------------------------------------------ file cache
     def get_file_id(self, path: str, size: int, mtime: float) -> str | None:

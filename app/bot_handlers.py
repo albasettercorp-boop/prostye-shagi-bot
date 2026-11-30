@@ -92,10 +92,59 @@ def build_router(funnel: Funnel) -> Router:
         await cb.answer()
         await funnel.show_pay_screen(cb.from_user.id, cb.data.split(":", 1)[1])
 
+    @r.callback_query(F.data.startswith("look:"))
+    async def on_look(cb: CallbackQuery) -> None:
+        await cb.answer()
+        await funnel.show_pay_screen(cb.from_user.id, cb.data.split(":", 1)[1], via="look")
+
+    @r.callback_query(F.data.startswith("faq:"))
+    async def on_faq(cb: CallbackQuery) -> None:
+        await cb.answer()
+        await funnel.show_faq(cb.from_user.id, cb.data.split(":", 1)[1])
+
+    @r.callback_query(F.data.startswith("type:"))
+    async def on_type(cb: CallbackQuery) -> None:
+        await cb.answer()
+        parts = cb.data.split(":")
+        if len(parts) == 3:
+            await funnel.show_type(cb.from_user.id, parts[1], parts[2])
+
     @r.callback_query(F.data.startswith("get:"))
     async def on_consent(cb: CallbackQuery) -> None:
         await cb.answer()
         await funnel.consent_given(cb.from_user.id, cb.data.split(":", 1)[1])
+
+    # ---- самотест: ответ на кнопку — после работы, чтобы показать подсказку («этот вопрос уже позади»)
+    def msg_id(cb: CallbackQuery) -> int | None:
+        return cb.message.message_id if cb.message else None
+
+    @r.callback_query(F.data.startswith("qs:"))
+    async def on_quiz_start(cb: CallbackQuery) -> None:
+        toast = None
+        try:
+            toast = await funnel.quiz_start(cb.from_user.id, cb.data.split(":", 1)[1], msg_id(cb))
+        finally:
+            await cb.answer(toast)
+
+    @r.callback_query(F.data.startswith("q:"))
+    async def on_quiz_answer(cb: CallbackQuery) -> None:
+        toast = None
+        try:
+            parts = cb.data.split(":")
+            if len(parts) == 4 and parts[2].isdigit() and parts[3].isdigit():
+                toast = await funnel.quiz_answer(cb.from_user.id, parts[1], int(parts[2]), int(parts[3]), msg_id(cb))
+        finally:
+            await cb.answer(toast)
+
+    @r.callback_query(F.data.startswith("qt:"))
+    async def on_quiz_pick(cb: CallbackQuery) -> None:
+        toast = None
+        try:
+            parts = cb.data.split(":")
+            if len(parts) == 3:
+                toast = await funnel.quiz_pick(cb.from_user.id, parts[1], parts[2], msg_id(cb))
+        finally:
+            await cb.answer(toast)
 
     @r.callback_query(F.data.startswith("stop:"))
     async def on_stop(cb: CallbackQuery) -> None:

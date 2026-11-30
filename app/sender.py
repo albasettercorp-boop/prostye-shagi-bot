@@ -13,7 +13,7 @@ from aiogram.exceptions import (
     TelegramRetryAfter,
     TelegramServerError,
 )
-from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 
 from .config import FileSpec
 from .db import DB
@@ -56,6 +56,8 @@ class TelegramMessenger:
             except TelegramBadRequest as e:
                 if "chat not found" in str(e).lower():
                     return BLOCKED, None
+                if "message is not modified" in str(e).lower():  # правка тем же текстом — уже так и есть
+                    return OK, None
                 log.error("Telegram BadRequest для %s: %s", tg_id, e)
                 return ERROR, e
             except (TelegramAPIError, OSError) as e:
@@ -66,10 +68,30 @@ class TelegramMessenger:
         return ERROR, None
 
     async def send_text(self, tg_id: int, text: str, keyboard: Keyboard | None = None) -> str:
-        status, _ = await self._call(
+        status, _ = await self.send_text_id(tg_id, text, keyboard)
+        return status
+
+    async def send_text_id(self, tg_id: int, text: str, keyboard: Keyboard | None = None) -> tuple[str, int | None]:
+        """Как send_text, но ещё и message_id отправленного сообщения (вопрос самотеста потом меняем на месте)."""
+        status, msg = await self._call(
             tg_id, self.bot.send_message, chat_id=tg_id, text=text, reply_markup=to_markup(keyboard),
             disable_web_page_preview=True,
         )
+        return status, getattr(msg, "message_id", None) if status == OK else None
+
+    async def edit_text(self, tg_id: int, message_id: int, text: str, keyboard: Keyboard | None = None) -> str:
+        """editMessageText: следующий вопрос самотеста в том же сообщении, чат не засоряется.
+        https://core.telegram.org/bots/api#editmessagetext . Без keyboard кнопки у сообщения убираются.
+        ERROR (сообщение удалено, слишком старое) — вызывающий шлёт новое сообщение."""
+        status, _ = await self._call(
+            tg_id, self.bot.edit_message_text, chat_id=tg_id, message_id=message_id, text=text,
+            reply_markup=to_markup(keyboard), disable_web_page_preview=True,
+        )
+        return status
+
+    async def remove_keyboard(self, tg_id: int, message_id: int) -> str:
+        """Убрать кнопки у старого сообщения с вопросом (editMessageReplyMarkup без reply_markup)."""
+        status, _ = await self._call(tg_id, self.bot.edit_message_reply_markup, chat_id=tg_id, message_id=message_id)
         return status
 
     async def send_file(self, tg_id: int, spec: FileSpec, caption: str = "",
@@ -97,4 +119,63 @@ class TelegramMessenger:
         )
         if status == OK and msg is not None and getattr(msg, "document", None):
             self.db.put_file_id(key, st.st_size, st.st_mtime, msg.document.file_id)
+        return status
+
+    # ------------------------------------------------------------ фото и альбом превью
+    # file_id фото кэшируем отдельно от документов (ключ «photo:<путь>»): file_id документа для sendPhoto не годится.
+
+    @staticmethod
+    def _photo_key(spec: FileSpec) -> str:
+        return f"photo:{spec.path}"
+
+    async def send_photo(self, tg_id: int, spec: FileSpec, caption: str = "",
+                         keyboard: Keyboard | None = None) -> str:
+        """Фото с подписью (дожим через 24 часа). Подпись — до 1024 знаков, разметка HTML (как у текста)."""
+        try:
+            st = spec.path.stat()
+        except OSError as e:
+            log.error("Фото %s недоступно: %r", spec.path, e)
+            return ERROR
+        key = self._photo_key(spec)
+        markup = to_markup(keyboard)
+        cached = self.db.get_file_id(key, st.st_size, st.st_mtime)
+        if cached:
+            status, _ = await self._call(tg_id, self.bot.send_photo, chat_id=tg_id, photo=cached,
+                                         caption=caption or None, reply_markup=markup)
+            if status != ERROR:
+                return status
+            self.db.drop_file_id(key)
+        status, msg = await self._call(tg_id, self.bot.send_photo, chat_id=tg_id,
+                                       photo=FSInputFile(spec.path, filename=spec.filename),
+                                       caption=caption or None, reply_markup=markup)
+        if status == OK and msg is not None and getattr(msg, "photo", None):
+            self.db.put_file_id(key, st.st_size, st.st_mtime, msg.photo[-1].file_id)
+        return status
+
+    async def send_album(self, tg_id: int, specs: list[FileSpec], caption: str = "") -> str:
+        """Альбом из 2-10 фото (sendMediaGroup). Подпись — у первого фото; кнопок у альбома не бывает."""
+        try:
+            stats = [(spec, spec.path.stat()) for spec in specs]
+        except OSError as e:
+            log.error("Фото альбома недоступно: %r", e)
+            return ERROR
+
+        def media(use_cache: bool) -> list[InputMediaPhoto]:
+            items = []
+            for i, (spec, st) in enumerate(stats):
+                cached = self.db.get_file_id(self._photo_key(spec), st.st_size, st.st_mtime) if use_cache else None
+                items.append(InputMediaPhoto(media=cached or FSInputFile(spec.path, filename=spec.filename),
+                                             caption=(caption or None) if i == 0 else None))
+            return items
+
+        any_cached = any(self.db.get_file_id(self._photo_key(sp), st.st_size, st.st_mtime) for sp, st in stats)
+        status, msgs = await self._call(tg_id, self.bot.send_media_group, chat_id=tg_id, media=media(True))
+        if status == ERROR and any_cached:  # file_id устарел — загрузим фото заново
+            for spec, _ in stats:
+                self.db.drop_file_id(self._photo_key(spec))
+            status, msgs = await self._call(tg_id, self.bot.send_media_group, chat_id=tg_id, media=media(False))
+        if status == OK and msgs:
+            for (spec, st), m in zip(stats, msgs):
+                if getattr(m, "photo", None):
+                    self.db.put_file_id(self._photo_key(spec), st.st_size, st.st_mtime, m.photo[-1].file_id)
         return status
