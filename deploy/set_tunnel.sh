@@ -95,7 +95,9 @@ T=$(date '+%Y-%m-%d %H:%M:%S')
 systemctl restart "$SVC"
 for i in $(seq 1 30); do
   sleep 2
-  if journalctl -u "$SVC" --since "$T" --no-pager 2>/dev/null | grep -q "запущен"; then
+  if journalctl -u "$SVC" --since "$T" --no-pager 2>/dev/null | grep -q "HTTP-сервер на"; then
+    sleep 8
+    if ! systemctl is-active --quiet "$SVC"; then break; fi
     echo "✅ Бот подключился к Telegram и работает. Проверьте: напишите боту /start plan2027"
     exit 0
   fi

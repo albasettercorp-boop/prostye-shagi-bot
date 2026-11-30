@@ -25,7 +25,7 @@ for pid in $(ss -ltnpH '( sport = :80 or sport = :443 or sport = :8080 )' | grep
   [ -z "$name" ] && continue
   echo "   PID $pid: $name ($unit)"
   [ "$name" = "caddy" ] && continue
-  [[ "$unit" == razdatchik* ]] && continue
+  [ "$unit" = "razdatchik-bot.service" ] && continue
   if [ "$name" = "docker-proxy" ] && command -v docker >/dev/null; then
     for c in $(docker ps --format '{{.ID}} {{.Ports}}' | grep -E ':(80|443)->' | awk '{print $1}'); do
       echo "   останавливаю docker-контейнер $c"
