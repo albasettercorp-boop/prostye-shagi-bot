@@ -1,0 +1,8 @@
+[Unit]
+Description=Сторож бота «Простые шаги»
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/razdatchik_bot/deploy/watchdog.sh
+TimeoutStartSec=300

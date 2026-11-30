@@ -27,6 +27,8 @@ log = logging.getLogger(__name__)
 MAX_DELIVERY_ATTEMPTS = 5
 SALE_NOTE_DAYS = 7  # за сколько дней до sale_until дожимы получают строку «продажи до …»
 CONSENT_REPEAT_SEC = 60  # повторное «Получить файл» в течение минуты — двойное нажатие, самотест не дублируем
+START_REPEAT_SEC = 30  # повторный /start того же продукта в течение 30 с — не дублируем ответ
+STALE_START_SEC = 60  # /start старше минуты — пришёл из очереди, пока бот был недоступен
 QUIZ_REPEAT_SEC = 60     # «Начать тест» / «Продолжить» второй раз за минуту — двойное нажатие, вопрос не дублируем
 QUIZ_COUNT_RU = {2: "два типа", 3: "три типа", 4: "четыре типа"}
 # Тексты самотеста по умолчанию (в products.yaml — quiz.texts и bot.texts)
@@ -167,6 +169,7 @@ class Funnel:
         self.tz = ZoneInfo(settings.timezone)
         self._tasks: set[asyncio.Task] = set()
         self._locks: dict[int, asyncio.Lock] = {}
+        self._last_delivery_try: dict[int, float] = {}   # заказ → время последней попытки выдачи
         self._consent_locks: dict[tuple[int, str], asyncio.Lock] = {}
         self._album_locks: dict[tuple[int, str], asyncio.Lock] = {}
         self._quiz_locks: dict[tuple[int, str], asyncio.Lock] = {}
@@ -460,7 +463,7 @@ class Funnel:
         self._send_result(tg_id, res)
 
     async def start(self, tg_id: int, username: str | None, first_name: str | None,
-                    payload: str | None) -> None:
+                    payload: str | None, sent_at: float | None = None) -> None:
         now = self.now()
         self.db.upsert_user(tg_id, username, first_name, now)
         product = self.catalog.get((payload or "").strip())
@@ -468,6 +471,15 @@ class Funnel:
             self.db.log_event(tg_id, None, f"start_unknown:{payload[:64]}", now)
         if not product:
             await self.show_entry(tg_id)
+            return
+        # Несколько старых /start подряд (накопились, пока бот был недоступен) — отвечаем один раз,
+        # иначе после восстановления связи человек получает одно и то же сообщение несколько раз.
+        stale = sent_at is not None and now - sent_at > STALE_START_SEC
+        last = None if not stale else self.db.one("SELECT event, product_key, created_at FROM events WHERE tg_id=? ORDER BY id DESC LIMIT 1",
+                           (tg_id,))
+        if (last and last["product_key"] == product.key and last["event"] in ("start", "start_owned", "start_repeat")
+                and 0 <= now - last["created_at"] < START_REPEAT_SEC):
+            self.db.log_event(tg_id, product.key, "start_repeat", now)
             return
         await self.open_product(tg_id, product.key)
 
@@ -801,6 +813,9 @@ class Funnel:
             first_attempt = order.delivery_attempts == 0
             main = self.catalog.get(order.product_key)
             title = main.title if main else order.product_key
+            net_before = getattr(self.m, "net_failures", 0)
+            sent_before = getattr(self.m, "sent_ok", 0)
+            self._last_delivery_try[order_id] = self.now()
             try:
                 ok, error, missing = await self._send_purchase(order)
             except Exception as e:  # noqa: BLE001 — иначе заказ повторялся бы каждый проход планировщика
@@ -837,7 +852,15 @@ class Funnel:
                 if order.kind != "upsell":
                     await self.maybe_upsell(order)
                 return True
-            self.db.mark_delivery_failed(order_id, error)
+            # «Нет связи» — только если в этой попытке не ушло ни одного сообщения. Если «Спасибо» ушло,
+            # а файл нет — считаем попытку как обычно, иначе «Спасибо» повторялось бы каждые 2 минуты.
+            network = (getattr(self.m, "net_failures", 0) > net_before
+                       and getattr(self.m, "sent_ok", 0) == sent_before)
+            self.db.mark_delivery_failed(order_id, error or "Telegram недоступен", count=not network)
+            if network:
+                # Telegram недоступен: попытку не засчитываем, планировщик повторит через 2 минуты —
+                # и так до тех пор, пока связь не вернётся. Уведомить админа сейчас всё равно нельзя.
+                return False
             if first_attempt:
                 await self.notify_admins(
                     f"Оплата{test}: {rub(order.amount)} — {kind_ru}: {title}\nЗаказ #{order.id}, пользователь "
@@ -935,6 +958,8 @@ class Funnel:
         for order in self.db.undelivered_paid(MAX_DELIVERY_ATTEMPTS):
             # повторяем не чаще раза в 2 минуты
             if order.paid_at and now - order.paid_at < 120 * order.delivery_attempts:
+                continue
+            if now - self._last_delivery_try.get(order.id, 0) < 120:
                 continue
             if self.db.is_blocked(order.tg_id) and order.delivery_attempts > 0:
                 continue

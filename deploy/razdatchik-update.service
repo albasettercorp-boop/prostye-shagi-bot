@@ -1,0 +1,8 @@
+[Unit]
+Description=Автообновление бота «Простые шаги» с GitHub
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/razdatchik_bot/deploy/auto_update.sh
+TimeoutStartSec=900

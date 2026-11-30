@@ -1,0 +1,10 @@
+[Unit]
+Description=Проверять обновления бота «Простые шаги» каждые 3 минуты
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=3min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -57,7 +57,8 @@ def build_router(funnel: Funnel) -> Router:
         u = message.from_user
         if not u:
             return
-        await funnel.start(u.id, u.username, u.first_name, command.args)
+        sent_at = message.date.timestamp() if message.date else None
+        await funnel.start(u.id, u.username, u.first_name, command.args, sent_at=sent_at)
 
     @r.message(Command("files"))
     async def on_files(message: Message) -> None:

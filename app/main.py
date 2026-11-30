@@ -11,6 +11,8 @@ import logging
 import os
 import signal
 import sys
+import time
+from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -118,6 +120,22 @@ async def run(settings, catalog) -> None:
             except asyncio.TimeoutError:
                 pass
 
+    heartbeat_file = Path(settings.db_path).parent / "heartbeat"
+
+    async def heartbeat() -> None:
+        """Раз в минуту проверяет связь с Telegram и отмечает время в data/heartbeat.
+        Сторож на сервере (deploy/watchdog.sh) перезапускает бота, если отметка устарела."""
+        while not stop.is_set():
+            try:
+                await bot.get_me()
+                heartbeat_file.write_text(str(int(time.time())))
+            except Exception as e:  # noqa: BLE001
+                log.warning("Нет связи с Telegram: %r", e)
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=60)
+            except asyncio.TimeoutError:
+                pass
+
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
@@ -133,10 +151,11 @@ async def run(settings, catalog) -> None:
 
     polling = asyncio.create_task(dp.start_polling(bot, handle_signals=False))
     sched = asyncio.create_task(scheduler())
+    beat = asyncio.create_task(heartbeat())
     await stop.wait()
     log.info("Останавливаюсь…")
     await dp.stop_polling()
-    await asyncio.gather(polling, sched, return_exceptions=True)
+    await asyncio.gather(polling, sched, beat, return_exceptions=True)
     await funnel.drain()
     await runner.cleanup()
     await bot.session.close()

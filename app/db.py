@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS events (
     created_at  REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_events ON events(event, product_key);
+CREATE INDEX IF NOT EXISTS ix_events_tg ON events(tg_id);
 
 CREATE TABLE IF NOT EXISTS care_optout (
     tg_id       INTEGER NOT NULL,
@@ -349,10 +350,12 @@ class DB:
     def mark_delivered(self, order_id: int, now: float) -> None:
         self.ex("UPDATE orders SET delivered_at=?, last_error=NULL WHERE id=?", (now, order_id))
 
-    def mark_delivery_failed(self, order_id: int, error: str) -> None:
+    def mark_delivery_failed(self, order_id: int, error: str, count: bool = True) -> None:
+        """count=False — сбой из-за недоступности Telegram: попытку не засчитываем, бот будет
+        повторять выдачу, пока связь не вернётся (иначе после 5 попыток заказ «застревал»)."""
         self.ex(
-            "UPDATE orders SET delivery_attempts=delivery_attempts+1, last_error=? WHERE id=?",
-            (error[:500], order_id),
+            "UPDATE orders SET delivery_attempts=delivery_attempts+?, last_error=? WHERE id=?",
+            (1 if count else 0, error[:500], order_id),
         )
 
     def undelivered_paid(self, max_attempts: int) -> list[Order]:

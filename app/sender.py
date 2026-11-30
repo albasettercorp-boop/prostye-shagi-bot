@@ -41,17 +41,25 @@ class TelegramMessenger:
     def __init__(self, bot: Bot, db: DB):
         self.bot = bot
         self.db = db
+        # сколько раз отправка не удалась из-за сети (Telegram недоступен) — по этому выдача
+        # оплаченного заказа понимает, что виновата связь, и повторяет без ограничения попыток
+        self.net_failures = 0
+        self.sent_ok = 0
 
     async def _call(self, tg_id: int, fn, *args, **kwargs) -> tuple[str, object]:
+        net_error = False
         for attempt in range(3):
             try:
-                return OK, await fn(*args, **kwargs)
+                res = await fn(*args, **kwargs)
+                self.sent_ok += 1
+                return OK, res
             except TelegramForbiddenError:
                 log.info("Пользователь %s заблокировал бота", tg_id)
                 return BLOCKED, None
             except TelegramRetryAfter as e:
                 await asyncio.sleep(min(e.retry_after, 30) + 1)
-            except (TelegramNetworkError, TelegramServerError):  # сеть или 5xx у Telegram — подождать и повторить
+            except (TelegramNetworkError, TelegramServerError) as e:  # сеть или 5xx у Telegram — подождать и повторить
+                net_error = isinstance(e, TelegramNetworkError)
                 await asyncio.sleep(2 * (attempt + 1))
             except TelegramBadRequest as e:
                 if "chat not found" in str(e).lower():
@@ -65,6 +73,9 @@ class TelegramMessenger:
                 # заказа повторялась каждый проход планировщика («Спасибо» каждые 20 с), админ не узнавал.
                 log.error("Ошибка отправки для %s: %r", tg_id, e)
                 return ERROR, e
+        if net_error:
+            self.net_failures += 1
+            log.warning("Telegram недоступен: не удалось отправить %s после 3 попыток", tg_id)
         return ERROR, None
 
     async def send_text(self, tg_id: int, text: str, keyboard: Keyboard | None = None) -> str:

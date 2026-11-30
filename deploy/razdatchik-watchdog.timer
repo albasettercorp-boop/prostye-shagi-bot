@@ -1,0 +1,9 @@
+[Unit]
+Description=Сторож бота «Простые шаги» каждые 2 минуты
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target
