@@ -237,6 +237,7 @@ class FileSpec:
     path: Path
     filename: str
     caption: str = ""
+    thumb: Path | None = None   # обложка файла в чате (JPEG ≤ 320×320, до 200 КБ) — вместо серого значка PDF
 
     @property
     def exists(self) -> bool:
@@ -307,9 +308,11 @@ class CareStep:
 
 @dataclass
 class ProductType:
-    """Кнопка «мой тип» под дожимом: нажатие (или то же слово, написанное в чат) — текст texts.type_<key>."""
+    """Кнопка «мой тип» под дожимом: нажатие (или то же слово, написанное в чат) — текст texts.type_<key>.
+    card — картинка-результат самотеста («Твой тип срыва — …»), приходит после диагноза."""
     key: str
     button: str
+    card: FileSpec | None = None
 
     @property
     def word(self) -> str:
@@ -573,7 +576,15 @@ def _file(raw: dict | None, where: str, root: Path) -> FileSpec | None:
     p = Path(raw["file"])
     if not p.is_absolute():
         p = root / p
-    return FileSpec(path=p, filename=str(raw.get("filename") or p.name), caption=str(raw.get("caption") or ""))
+    thumb = None
+    if raw.get("thumb"):
+        thumb = Path(str(raw["thumb"]))
+        if not thumb.is_absolute():
+            thumb = root / thumb
+        if thumb.suffix.lower() not in (".jpg", ".jpeg"):
+            raise ConfigError(f"{where}.thumb: обложка файла — только .jpg (так требует Telegram), сейчас: {raw['thumb']!r}")
+    return FileSpec(path=p, filename=str(raw.get("filename") or p.name), caption=str(raw.get("caption") or ""),
+                    thumb=thumb)
 
 
 def _photo(raw: Any, where: str, root: Path) -> FileSpec:
@@ -729,7 +740,7 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
                               force=bool(r.get("force", True)))
         followups = _parse_followups(raw.get("followups") or [], where, sale_until, root)
         texts = {str(k): str(v) for k, v in (raw.get("texts") or {}).items()}
-        types = _parse_types(raw.get("types"), where, texts)
+        types = _parse_types(raw.get("types"), where, texts, root)
         preview_album = _parse_album(raw.get("preview_album"), where, root)
         quiz = _parse_quiz(raw.get("quiz"), where, types, texts)
         for i, fu in enumerate(followups):
@@ -871,7 +882,7 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
     )
 
 
-def _parse_types(raw: Any, where: str, texts: dict[str, str]) -> list[ProductType]:
+def _parse_types(raw: Any, where: str, texts: dict[str, str], root: Path = PROJECT_ROOT) -> list[ProductType]:
     if not raw:
         return []
     if not isinstance(raw, list):
@@ -890,7 +901,8 @@ def _parse_types(raw: Any, where: str, texts: dict[str, str]) -> list[ProductTyp
             raise ConfigError(f"{w}.button: нужна надпись кнопки (это же слово человек может написать в чат)")
         if any(t.key == key for t in out):
             raise ConfigError(f"{w}.key: тип {key!r} уже есть")
-        t = ProductType(key=key, button=button)
+        card = _photo(item["card"], f"{w}.card", root) if item.get("card") else None
+        t = ProductType(key=key, button=button, card=card)
         if t.word in words:
             raise ConfigError(f"{w}.button: «{button}» уже есть у другого типа")
         words.add(t.word)
@@ -1035,6 +1047,10 @@ def missing_files(catalog: Catalog) -> list[str]:
         if p.preview_album:
             specs += [("фото альбома превью", x) for x in p.preview_album.photos]
         specs += [("фото дожима", f.photo) for f in p.followups if f.photo]
+        specs += [(f"карточка типа {t.key}", t.card) for t in p.types if t.card]
+        for label, spec in list(specs):
+            if spec and spec.thumb:
+                specs.append((f"обложка ({label})", FileSpec(path=spec.thumb, filename=spec.thumb.name)))
         for label, spec in specs:
             if spec and not spec.exists:
                 out.append(f"{p.key}: {label} — нет файла {spec.path}")

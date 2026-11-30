@@ -1448,7 +1448,7 @@ class Funnel:
 
     async def _quiz_result(self, tg_id: int, product: Product, row, edit_mid: int | None,
                            old_mid: int | None) -> None:
-        """Три сообщения подряд: 1) диагноз без кнопок, 2) PDF самотеста без кнопки, 3) продажа под тип с
+        """Сообщения подряд: 1) диагноз без кнопок, 1а) карточка типа (если есть), 2) PDF самотеста без кнопки, 3) продажа под тип с
         [Посмотреть, что внутри] и [Оплатить]. Купившему (или после конца продаж) третьего нет."""
         type_key = row["result"]
         if not product.type_by_key(type_key):
@@ -1458,6 +1458,14 @@ class Funnel:
             self.db.log_event(tg_id, product.key, f"quiz_type_{type_key}", self.now())
         if await self._quiz_show(tg_id, product, self.quiz_diag_text(product, row), [], edit_mid, old_mid) == BLOCKED:
             return
+        card = product.type_by_key(type_key).card
+        if card and card.exists:   # карточка «Твой тип срыва — …»: картинка сразу под диагнозом
+            res = await self.m.send_photo(tg_id, card, self.qtext(product, "card_caption") or "")
+            self._send_result(tg_id, res)
+            if res == BLOCKED:
+                return
+        elif card:
+            log.warning("Нет карточки типа: %s", card.path)
         lm = product.lead_magnet
         if lm and lm.exists:
             res = await self.m.send_file(tg_id, lm, self.qtext(product, "pdf_caption") or lm.caption)

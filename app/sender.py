@@ -113,6 +113,9 @@ class TelegramMessenger:
             log.error("Файл %s недоступен: %r", spec.path, e)
             return ERROR
         key = str(spec.path)
+        thumb = spec.thumb if spec.thumb and spec.thumb.is_file() else None
+        if thumb:   # обложка входит в загруженный файл: сменилась обложка — грузим файл заново
+            key += f"|thumb:{thumb.stat().st_mtime:.0f}"
         cached = self.db.get_file_id(key, st.st_size, st.st_mtime)
         markup = to_markup(keyboard)
         if cached:
@@ -126,6 +129,7 @@ class TelegramMessenger:
         status, msg = await self._call(
             tg_id, self.bot.send_document, chat_id=tg_id,
             document=FSInputFile(spec.path, filename=spec.filename),
+            thumbnail=FSInputFile(thumb, filename=thumb.name) if thumb else None,
             caption=caption or None, reply_markup=markup,
         )
         if status == OK and msg is not None and getattr(msg, "document", None):

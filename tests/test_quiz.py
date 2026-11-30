@@ -814,3 +814,25 @@ def test_config_by_quiz_without_quiz_needs_text(tmp_path):
     bad = QUIZ_YAML.replace("    quiz:\n", "    quiz_off:\n")
     with pytest.raises(ConfigError):
         _load(tmp_path, bad)
+
+
+async def test_type_card_after_diagnosis_before_pdf(root, click, db, messenger):
+    """30.11: после диагноза приходит карточка «Твой тип срыва — …» (картинка своего типа), затем PDF и продажа."""
+    shutil.copytree(ROOT / "files" / "plan2027" / "cards", root / "files" / "plan2027" / "cards")
+    cat2 = load_catalog(ROOT / "products.yaml", root)
+    f = Funnel(click, cat2, db, messenger, clock=Clock(dt(2026, 11, 29, 14)))
+    await begin(f)
+    await answer(f, db, answers_for(1, 5, 2, 1))
+    kinds = [x["type"] for x in messenger.to(U)]
+    assert kinds == ["text", "text", "photo", "file", "text"], kinds   # приветствие, диагноз, карточка, PDF, продажа
+    photo = next(x for x in messenger.to(U) if x["type"] == "photo")
+    result = db.get_quiz(U, KEY)["result"]
+    assert photo["file"] == f"type_{result}.png"
+    assert all(t.card and t.card.exists for t in cat2.get(KEY).types)
+
+
+def test_lead_and_paid_files_have_covers():
+    cat2 = load_catalog(ROOT / "products.yaml", ROOT)
+    p = cat2.get(KEY)
+    for spec in [p.lead_magnet, p.paid, p.paid_extra[0]]:
+        assert spec.thumb and spec.thumb.is_file() and spec.thumb.stat().st_size < 200_000

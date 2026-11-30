@@ -198,14 +198,17 @@ products:
                               # От него же {care_when} в текстах и 30 дней условного возврата (оферта, разд. 8)
     lead_magnet:
       file: files/plan2027/lead_planer_2027.pdf
+      thumb: files/plan2027/thumb_lead.jpg        # обложка файла в чате вместо серого значка PDF
       filename: "Анти-слив 2027 — бесплатный самотест.pdf"
       caption: "Самотест на 3 минуты: какой у тебя тип срыва и что с ним делать."
     paid:
       file: files/plan2027/paid_planer_2027_a4.pdf
+      thumb: files/plan2027/thumb_a4.jpg
       filename: "Анти-слив планер 2027 — A4, печать и планшет.pdf"
       caption: "Для печати на A4 и для планшета (GoodNotes, Notability)."
       extra:
         - file: files/plan2027/paid_planer_2027_phone.pdf
+          thumb: files/plan2027/thumb_phone.jpg
           filename: "Анти-слив планер 2027 — для телефона.pdf"
           caption: "Для телефона."
         - file: files/plan2027/paid_wallpaper_2027.png
@@ -216,10 +219,11 @@ products:
     # Название типа, написанное в чат («туман», «Стёкло», «"Тишина"»), — диагноз и оффер типа одним сообщением
     # с кнопками «Оплатить» и «Посмотреть, что внутри». Это ответ на действие, а не дожим: дожимов по-прежнему 5.
     types:
-      - {key: razgon, button: "Разгон"}
-      - {key: tuman, button: "Туман"}
-      - {key: steklo, button: "Стекло"}
-      - {key: tishina, button: "Тишина"}
+      # card — карточка «Твой тип срыва — …» (1080×1080), приходит сразу под диагнозом самотеста
+      - {key: razgon, button: "Разгон", card: files/plan2027/cards/type_razgon.png}
+      - {key: tuman, button: "Туман", card: files/plan2027/cards/type_tuman.png}
+      - {key: steklo, button: "Стекло", card: files/plan2027/cards/type_steklo.png}
+      - {key: tishina, button: "Тишина", card: files/plan2027/cards/type_tishina.png}
     # Самотест «Почему я сливаюсь» в боте. Вопросы, шкала 0/1/2, 4 блока и правила подсчёта — дословно из PDF
     # (planner_2027/build/common.py: TEST, GROUPS; pages_lead.py: PORTRAIT, TYPE_RULES). Блок А = «Разгон»,
     # Б = «Туман», В = «Стекло», Г = «Тишина». Сумма блока — от 0 до 6.
