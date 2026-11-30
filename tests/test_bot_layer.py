@@ -102,7 +102,7 @@ async def test_set_my_commands_scopes():
     assert isinstance(calls[0].scope, BotCommandScopeDefault)
     assert [c.command for c in calls[0].commands] == ["start", "files", "help"]
     assert isinstance(calls[1].scope, BotCommandScopeChat) and calls[1].scope.chat_id == ADMIN
-    assert [c.command for c in calls[1].commands] == ["start", "files", "help", "stats", "day", "notify_release"]
+    assert [c.command for c in calls[1].commands] == ["start", "files", "help", "stats", "day", "src", "notify_release"]
 
 
 async def test_notify_release_admin_only_and_carestop_and_code_word(funnel, messenger):
@@ -149,3 +149,16 @@ async def test_day_command_admin_only(funnel, messenger):
     await dp.feed_update(bot, msg_update("/day ерунда", uid=ADMIN))
     sent = [c for c in session.calls if isinstance(c, SendMessage)]
     assert sent[-1].text.startswith("Формат:")
+
+
+async def test_src_command_admin_only(funnel, messenger):
+    await funnel.start(777, None, None, "plan2027-r1")
+    bot, session = make_bot()
+    dp = Dispatcher()
+    dp.include_router(build_router(funnel))
+    await dp.feed_update(bot, msg_update("/src", uid=U))
+    assert not any(isinstance(c, SendMessage) for c in session.calls)
+    await dp.feed_update(bot, msg_update("/src", uid=ADMIN))
+    sent = [c for c in session.calls if isinstance(c, SendMessage)]
+    assert sent and sent[-1].text.startswith("🔗 Откуда пришли")
+    assert "r1 — пришли 1, оплат 0" in sent[-1].text

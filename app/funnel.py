@@ -29,6 +29,12 @@ SALE_NOTE_DAYS = 7  # за сколько дней до sale_until дожимы 
 CONSENT_REPEAT_SEC = 60  # повторное «Получить файл» в течение минуты — двойное нажатие, самотест не дублируем
 START_REPEAT_SEC = 30  # повторный /start того же продукта в течение 30 с — не дублируем ответ
 STALE_START_SEC = 60  # /start старше минуты — пришёл из очереди, пока бот был недоступен
+# Метка источника в ссылке: ?start=<ключ продукта>-<метка>, например plan2027-r1 (ролик №1).
+# Пишется событием src:<метка> у продукта; по нему сводка показывает заявки и оплаты по каждой ссылке.
+# Ссылки без метки (?start=plan2027) работают как раньше.
+SRC_EVENT = "src:"
+SRC_NO_TAG = "без метки"
+_SRC_TAG_RE = re.compile(r"[a-z0-9_-]{1,40}")
 QUIZ_REPEAT_SEC = 60     # «Начать тест» / «Продолжить» второй раз за минуту — двойное нажатие, вопрос не дублируем
 QUIZ_COUNT_RU = {2: "два типа", 3: "три типа", 4: "четыре типа"}
 # Тексты самотеста по умолчанию (в products.yaml — quiz.texts и bot.texts)
@@ -466,7 +472,7 @@ class Funnel:
                     payload: str | None, sent_at: float | None = None) -> None:
         now = self.now()
         self.db.upsert_user(tg_id, username, first_name, now)
-        product = self.catalog.get((payload or "").strip())
+        product, src = self._split_start_payload(payload)
         if payload and not product:
             self.db.log_event(tg_id, None, f"start_unknown:{payload[:64]}", now)
         if not product:
@@ -475,13 +481,28 @@ class Funnel:
         # Несколько старых /start подряд (накопились, пока бот был недоступен) — отвечаем один раз,
         # иначе после восстановления связи человек получает одно и то же сообщение несколько раз.
         stale = sent_at is not None and now - sent_at > STALE_START_SEC
-        last = None if not stale else self.db.one("SELECT event, product_key, created_at FROM events WHERE tg_id=? ORDER BY id DESC LIMIT 1",
+        last = None if not stale else self.db.one("SELECT event, product_key, created_at FROM events WHERE tg_id=? "
+                                                  f"AND event NOT LIKE '{SRC_EVENT}%' ORDER BY id DESC LIMIT 1",
                            (tg_id,))
         if (last and last["product_key"] == product.key and last["event"] in ("start", "start_owned", "start_repeat")
                 and 0 <= now - last["created_at"] < START_REPEAT_SEC):
             self.db.log_event(tg_id, product.key, "start_repeat", now)
             return
+        if src:
+            self.db.log_event(tg_id, product.key, SRC_EVENT + src, now)
         await self.open_product(tg_id, product.key)
+
+    def _split_start_payload(self, payload: str | None) -> tuple[Product | None, str | None]:
+        """?start=plan2027 → (планер, None); ?start=plan2027-r1 → (планер, "r1").
+        Метка — всё после первого «-», в нижнем регистре; кривая метка отбрасывается, продукт всё равно открывается."""
+        raw = (payload or "").strip()
+        product = self.catalog.get(raw)
+        if product or "-" not in raw:
+            return product, None
+        base, tag = raw.split("-", 1)
+        product = self.catalog.get(base)
+        tag = tag.lower()
+        return product, (tag if product and _SRC_TAG_RE.fullmatch(tag) else None)
 
     async def open_product(self, tg_id: int, key: str) -> None:
         product = self.catalog.get(key)
@@ -1538,6 +1559,62 @@ class Funnel:
         start = datetime(day.year, day.month, day.day, tzinfo=self.tz)
         return start.timestamp(), (start + timedelta(days=1)).timestamp()
 
+    def _by_source(self, key: str, t0: float | None = None, t1: float | None = None,
+                   include_test: bool = False) -> list[tuple[str, int, int, Decimal]]:
+        """По меткам ссылок (?start=<ключ>-<метка>) за период или за всё время (t0=None):
+        [(метка, пришли людей, оплат, выручка)]. Оплата засчитывается последней метке, по которой
+        человек заходил в этот продукт до оплаты; нет метки — «без метки»."""
+        rng_e = "" if t0 is None else " AND created_at>=? AND created_at<?"
+        rng_o = "" if t0 is None else " AND paid_at>=? AND paid_at<?"
+        rng_l = "" if t0 is None else " AND l.created_at>=? AND l.created_at<?"
+        span = () if t0 is None else (t0, t1)
+        test_filter = "" if include_test else " AND is_test=0"
+        rows: dict[str, list] = {}
+        for r in self.db.q(f"SELECT substr(event, {len(SRC_EVENT) + 1}) tag, COUNT(DISTINCT tg_id) n FROM events "
+                           f"WHERE product_key=? AND event LIKE '{SRC_EVENT}%'{rng_e} GROUP BY tag", (key, *span)):
+            rows[r["tag"]] = [int(r["n"]), 0, Decimal(0)]
+        no_tag = self.db.one(f"SELECT COUNT(*) FROM leads l WHERE l.product_key=?{rng_l} AND NOT EXISTS "
+                             f"(SELECT 1 FROM events e WHERE e.tg_id=l.tg_id AND e.product_key=l.product_key "
+                             f"AND e.event LIKE '{SRC_EVENT}%')", (key, *span))
+        if no_tag and no_tag[0]:
+            rows[SRC_NO_TAG] = [int(no_tag[0]), 0, Decimal(0)]
+        for o in self.db.q(f"SELECT tg_id, amount, paid_at FROM orders WHERE status='paid' AND product_key=?"
+                           f"{rng_o}{test_filter}", (key, *span)):
+            ev = self.db.one(f"SELECT event FROM events WHERE tg_id=? AND product_key=? AND event LIKE '{SRC_EVENT}%' "
+                             "AND created_at<=? ORDER BY created_at DESC, id DESC LIMIT 1",
+                             (o["tg_id"], key, o["paid_at"]))
+            tag = ev[0][len(SRC_EVENT):] if ev else SRC_NO_TAG
+            row = rows.setdefault(tag, [0, 0, Decimal(0)])
+            row[1] += 1
+            row[2] += Decimal(o["amount"])
+        ordered = sorted((t for t in rows if t != SRC_NO_TAG), key=lambda t: (-rows[t][1], -rows[t][0], t))
+        if SRC_NO_TAG in rows:
+            ordered.append(SRC_NO_TAG)
+        return [(t, rows[t][0], rows[t][1], rows[t][2]) for t in ordered]
+
+    @staticmethod
+    def _source_line(tag: str, came: int, paid: int, rev: Decimal) -> str:
+        line = f"{tag} — пришли {came}, оплат {paid}"
+        if paid:
+            line += f" на {rub(rev)}"
+            if came:
+                line += f" ({paid / came * 100:.0f}%)"
+        return line
+
+    def sources_text(self, include_test: bool = False) -> str:
+        """/src — откуда пришли люди и оплаты по меткам ссылок, за всё время, по каждому продукту."""
+        lines = ["🔗 Откуда пришли — по меткам в ссылках (всё время)",
+                 f"Ссылка с меткой: {self.s.bot_link}?start=<ключ>-<метка>, например ?start=plan2027-r1"]
+        for key, p in self.catalog.products.items():
+            rows = self._by_source(key, include_test=include_test)
+            if not rows and not p.active:
+                continue
+            lines += ["", f"{p.short} ({key})"]
+            lines += [f"  {self._source_line(*r)}" for r in rows] or ["  пока никого"]
+        if not include_test:
+            lines += ["", "Тестовые оплаты не учтены (/src тест — с ними)"]
+        return "\n".join(lines)
+
     def daily_report_text(self, day: date | None = None, include_test: bool = False) -> str:
         """Сводка за один день (по местному времени) — отдельно по каждому продукту бота.
         Цепочка: новые в боте → тест → экран оплаты → «оплатить» → оплаты, плюс после какого дожима купили."""
@@ -1585,6 +1662,10 @@ class Funnel:
             lines.append(f"  Экран оплаты: {pay_screen} · нажали «оплатить»: {clicks} (людей)")
             conv = f" — {paid / new * 100:.1f}% от новых" if new else ""
             lines.append(f"  Оплаты: {paid} на {rub(rev)}{conv}")
+            src_rows = self._by_source(key, t0, t1, include_test)
+            if any(r[0] != SRC_NO_TAG for r in src_rows):
+                lines.append("  По ссылкам:")
+                lines += [f"    {self._source_line(*r)}" for r in src_rows]
             if paid and p.followups:
                 after: dict[str, int] = {}
                 for r in paid_rows:
@@ -1606,7 +1687,7 @@ class Funnel:
                          (t0, t1))
             if n_test:
                 lines.append(f"Тестовых оплат не учтено: {n_test}")
-        lines.append("Подробно по всем шагам — /stats")
+        lines.append("Подробно по всем шагам — /stats · по ссылкам за всё время — /src")
         return "\n".join(lines)
 
     async def maybe_send_daily_report(self) -> bool:

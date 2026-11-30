@@ -27,6 +27,7 @@ USER_COMMANDS = [
 ADMIN_COMMANDS = USER_COMMANDS + [
     BotCommand(command="stats", description="Статистика: лиды, оплаты, выручка"),
     BotCommand(command="day", description="Сводка за день по продуктам: /day, /day сегодня, /day 05.12"),
+    BotCommand(command="src", description="Откуда пришли: заявки и оплаты по меткам ссылок (роликам)"),
     BotCommand(command="notify_release", description="Разослать покупателям: вышли новые материалы"),
 ]
 
@@ -102,6 +103,13 @@ def build_router(funnel: Funnel) -> Router:
                 await message.answer("Формат: /day, /day сегодня или /day ДД.ММ")
                 return
         await message.answer(funnel.daily_report_text(day, include_test=include_test))
+
+    @r.message(Command("src"))
+    async def on_src(message: Message, command: CommandObject) -> None:
+        if not message.from_user or message.from_user.id not in admins:
+            return
+        include_test = (command.args or "").strip().lower() in ("test", "тест")
+        await message.answer(funnel.sources_text(include_test=include_test))
 
     @r.message(Command("notify_release"))
     async def on_notify_release(message: Message, command: CommandObject) -> None:
