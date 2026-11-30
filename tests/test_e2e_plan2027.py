@@ -239,6 +239,7 @@ class World:
 
     def __init__(self, root: Path, start: datetime, *, is_test: bool = False) -> None:
         self.catalog = load_catalog(ROOT / "products.yaml", root)
+        self.catalog.products["mama"].active = True   # курс выключен в боевом конфиге до готовности (30.11)
         self.clock = Clock(start.timestamp())
         self.settings = Settings(
             bot_token="123456:TEST", bot_username="prostye_shagi_bot", admin_ids=(ADMIN,),

@@ -132,7 +132,7 @@ products:
     code_word: "СТАРТ"
     price: 1490
     rk_description: "PDF-курс Первый мини-продукт из декрета (5 вечеров)"
-    active: true
+    active: false     # курс ещё не готов (30.11): по ссылке ?start=mama — «скоро будет», без оплаты. Включить, когда будут файлы
     in_menu: true
     lead_magnet:
       file: files/mama/lead_pervyj_shag_10_minut.pdf      # ЗАГЛУШКА — заменить готовым PDF

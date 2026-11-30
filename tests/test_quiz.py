@@ -64,7 +64,9 @@ def root(tmp_path):
 
 @pytest.fixture
 def cat(root):
-    return load_catalog(ROOT / "products.yaml", root)
+    c = load_catalog(ROOT / "products.yaml", root)
+    c.products["mama"].active = True   # курс выключен в боевом конфиге до готовности (30.11); тесты проверяют его воронку
+    return c
 
 
 @pytest.fixture

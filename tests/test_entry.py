@@ -291,6 +291,7 @@ async def test_payment_without_file_blocked_user_retried(funnel, messenger, db, 
 async def test_shipped_texts_no_contradiction_when_paid_file_missing(settings, db, messenger, clock, tmp_path):
     """Живой баг 29.11: «Спасибо! Вот ваш курс…» и сразу «Оплата получена… файл готовим»."""
     cat = load_catalog(ROOT / "products.yaml", ROOT)
+    cat.products["mama"].active = True   # курс в боевом конфиге выключен до готовности (30.11) — проверяем тексты
     cat.products["mama"].paid.path = tmp_path / "нет_такого.pdf"
     funnel = Funnel(settings, cat, db, messenger, clock=clock)
     await buy(funnel, "s", "mama")
@@ -346,7 +347,8 @@ def test_shipped_config_entry_and_slogi():
     cat = load_catalog(ROOT / "products.yaml", ROOT)
     assert cat.start_mode == "link" and cat.reply_cooldown_minutes == 10
     assert cat.products["slogi"].active is False
-    assert cat.products["mama"].active and cat.products["plan2027"].active
+    assert cat.products["plan2027"].active
+    assert cat.products["mama"].active is False   # 30.11: курс не готов — продажа выключена до файлов
     for name in ("start_no_link", "coming_soon"):
         t = cat.common[name]
         low = t.lower()
