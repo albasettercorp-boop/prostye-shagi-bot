@@ -153,6 +153,10 @@ async def run(settings, catalog) -> None:
             except Exception:
                 log.exception("Ошибка планировщика")
             try:
+                await funnel.maybe_send_daily_report()
+            except Exception:
+                log.exception("Ошибка дневной сводки")
+            try:
                 await asyncio.wait_for(stop.wait(), timeout=settings.scheduler_interval_sec)
             except asyncio.TimeoutError:
                 pass

@@ -102,7 +102,7 @@ async def test_set_my_commands_scopes():
     assert isinstance(calls[0].scope, BotCommandScopeDefault)
     assert [c.command for c in calls[0].commands] == ["start", "files", "help"]
     assert isinstance(calls[1].scope, BotCommandScopeChat) and calls[1].scope.chat_id == ADMIN
-    assert [c.command for c in calls[1].commands] == ["start", "files", "help", "stats", "notify_release"]
+    assert [c.command for c in calls[1].commands] == ["start", "files", "help", "stats", "day", "notify_release"]
 
 
 async def test_notify_release_admin_only_and_carestop_and_code_word(funnel, messenger):
@@ -132,3 +132,20 @@ async def test_send_file_caches_file_id(funnel, db, catalog):
     docs = [c for c in session.calls if isinstance(c, SendDocument)]
     assert not isinstance(docs[0].document, str)        # первый раз — загрузка файла
     assert docs[1].document == "FILEID1"                 # дальше — по file_id
+
+
+async def test_day_command_admin_only(funnel, messenger):
+    bot, session = make_bot()
+    dp = Dispatcher()
+    dp.include_router(build_router(funnel))
+    await dp.feed_update(bot, msg_update("/day", uid=U))
+    assert not any(isinstance(c, SendMessage) for c in session.calls)
+    await dp.feed_update(bot, msg_update("/day сегодня", uid=ADMIN))
+    sent = [c for c in session.calls if isinstance(c, SendMessage)]
+    assert sent and sent[-1].text.startswith("📊 Сводка за 29.11")
+    await dp.feed_update(bot, msg_update("/day 28.11", uid=ADMIN))
+    sent = [c for c in session.calls if isinstance(c, SendMessage)]
+    assert sent[-1].text.startswith("📊 Сводка за 28.11")
+    await dp.feed_update(bot, msg_update("/day ерунда", uid=ADMIN))
+    sent = [c for c in session.calls if isinstance(c, SendMessage)]
+    assert sent[-1].text.startswith("Формат:")

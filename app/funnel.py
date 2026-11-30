@@ -1531,6 +1531,99 @@ class Funnel:
         return False
 
     # ---------------------------------------------------------- stats
+    # ------------------------------------------------------------ дневная сводка
+    DAILY_EVENT = "daily_report"
+
+    def _day_bounds(self, day: date) -> tuple[float, float]:
+        start = datetime(day.year, day.month, day.day, tzinfo=self.tz)
+        return start.timestamp(), (start + timedelta(days=1)).timestamp()
+
+    def daily_report_text(self, day: date | None = None, include_test: bool = False) -> str:
+        """Сводка за один день (по местному времени) — отдельно по каждому продукту бота.
+        Цепочка: новые в боте → тест → экран оплаты → «оплатить» → оплаты, плюс после какого дожима купили."""
+        day = day or (self.today() - timedelta(days=1))
+        t0, t1 = self._day_bounds(day)
+        test_filter = "" if include_test else " AND is_test=0"
+        wd = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"][day.weekday()]
+        lines = [f"📊 Сводка за {day:%d.%m} ({wd}) — по продуктам"]
+        total_paid, total_rev = 0, Decimal(0)
+
+        def cnt(sql: str, args=()) -> int:
+            r = self.db.one(sql, args)
+            return int(r[0] or 0) if r else 0
+
+        for key, p in self.catalog.products.items():
+            people = lambda ev, k=key: cnt(  # noqa: E731
+                "SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND event=? AND created_at>=? AND created_at<?",
+                (k, ev, t0, t1))
+            new = cnt("SELECT COUNT(*) FROM leads WHERE product_key=? AND created_at>=? AND created_at<?", (key, t0, t1))
+            q_start = cnt("SELECT COUNT(*) FROM quiz WHERE product_key=? AND started_at>=? AND started_at<?", (key, t0, t1))
+            q_done = cnt("SELECT COUNT(*) FROM quiz WHERE product_key=? AND finished_at>=? AND finished_at<?", (key, t0, t1))
+            pay_screen = people("pay_screen")
+            clicks = cnt("SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND event LIKE 'pay_click_%' "
+                         "AND created_at>=? AND created_at<?", (key, t0, t1))
+            paid_rows = self.db.q(f"SELECT tg_id, amount, paid_at FROM orders WHERE status='paid' AND product_key=? "
+                                  f"AND paid_at>=? AND paid_at<?{test_filter}", (key, t0, t1))
+            paid = len(paid_rows)
+            rev = sum((Decimal(r["amount"]) for r in paid_rows), Decimal(0))
+            stops = people("stop_reminders")
+            asked = people("coming_soon")
+            if not (new or q_start or pay_screen or clicks or paid or stops or asked):
+                if not p.active:
+                    continue
+                lines += ["", f"{p.short} ({key}) — за день никого"]
+                continue
+            total_paid += paid
+            total_rev += rev
+            lines += ["", f"{p.short} ({key})" + ("" if p.active else " [не продаётся: «скоро будет»]"),
+                      f"  Новых в боте: {new}"]
+            if not p.active:
+                lines.append(f"  Спрашивали продукт (людей): {asked}")
+                continue
+            if p.quiz:
+                lines.append(f"  Самотест: начали {q_start}, прошли {q_done}")
+            lines.append(f"  Экран оплаты: {pay_screen} · нажали «оплатить»: {clicks} (людей)")
+            conv = f" — {paid / new * 100:.1f}% от новых" if new else ""
+            lines.append(f"  Оплаты: {paid} на {rub(rev)}{conv}")
+            if paid and p.followups:
+                after: dict[str, int] = {}
+                for r in paid_rows:
+                    ev = self.db.one("SELECT event FROM events WHERE tg_id=? AND product_key=? AND event LIKE 'followup_%' "
+                                     "AND created_at<=? ORDER BY created_at DESC, id DESC LIMIT 1",
+                                     (r["tg_id"], key, r["paid_at"]))
+                    label = f"после дожима №{int(ev[0].split('_')[1]) + 1}" if ev else "до дожимов"
+                    after[label] = after.get(label, 0) + 1
+                lines.append("  Когда купили: " + ", ".join(f"{k} — {v}" for k, v in sorted(after.items())))
+            if p.followups:
+                lines.append(f"  Нажали «Не напоминать»: {stops}")
+            all_leads = cnt("SELECT COUNT(*) FROM leads WHERE product_key=?", (key,))
+            all_paid = self.db.q(f"SELECT amount FROM orders WHERE status='paid' AND product_key=?{test_filter}", (key,))
+            lines.append(f"  С запуска: новых {all_leads}, оплат {len(all_paid)}, "
+                         f"выручка {rub(sum((Decimal(r['amount']) for r in all_paid), Decimal(0)))}")
+        lines += ["", f"Итого за день: оплат {total_paid}, выручка {rub(total_rev)}"]
+        if not include_test:
+            n_test = cnt("SELECT COUNT(*) FROM orders WHERE status='paid' AND is_test=1 AND paid_at>=? AND paid_at<?",
+                         (t0, t1))
+            if n_test:
+                lines.append(f"Тестовых оплат не учтено: {n_test}")
+        lines.append("Подробно по всем шагам — /stats")
+        return "\n".join(lines)
+
+    async def maybe_send_daily_report(self) -> bool:
+        """Раз в день в DAILY_REPORT_AT (местное время) шлёт админам сводку за вчера. Повтор после рестарта не шлёт."""
+        at = self.s.daily_report_at
+        if not at or not self.s.admin_ids:
+            return False
+        now_dt = datetime.fromtimestamp(self.now(), self.tz)
+        if (now_dt.hour, now_dt.minute) < at:
+            return False
+        tag = f"{self.DAILY_EVENT}:{now_dt.date():%Y-%m-%d}"
+        if self.db.one("SELECT 1 FROM events WHERE event=? LIMIT 1", (tag,)):
+            return False
+        self.db.log_event(None, None, tag, self.now())
+        await self.notify_admins(self.daily_report_text(now_dt.date() - timedelta(days=1)))
+        return True
+
     def stats_text(self, include_test: bool = False) -> str:
         now = self.now()
         week = now - 7 * 86400

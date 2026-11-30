@@ -119,6 +119,7 @@ class Settings:
     quiet_hours: tuple[int, int] | None = (21, 10)
     consent_mode: str = "notice"  # notice | click
     scheduler_interval_sec: int = 20
+    daily_report_at: tuple[int, int] | None = (12, 30)  # DAILY_REPORT_AT: «ЧЧ:ММ» — сводка за вчера админам; off — выключить
     tg_force_ipv4: bool = True   # TG_FORCE_IPV4: соединяться с api.telegram.org только по IPv4 (сломанный IPv6 на VPS → таймауты)
     tg_proxy: str = ""           # TG_PROXY: http(s)://… или socks5://user:pass@host:port, если Telegram API с сервера недоступен напрямую
     tg_timeout_sec: int = 60     # TG_TIMEOUT_SEC: таймаут запроса к Telegram API
@@ -226,7 +227,18 @@ def load_settings() -> Settings:
         quiet_hours=_parse_quiet_hours(_env("QUIET_HOURS", "21-10")),
         consent_mode=consent,
         scheduler_interval_sec=_env_int("SCHEDULER_INTERVAL_SEC", 20),
+        daily_report_at=_parse_hhmm(_env("DAILY_REPORT_AT", "12:30"), "DAILY_REPORT_AT"),
     )
+
+
+def _parse_hhmm(raw: str, name: str) -> tuple[int, int] | None:
+    raw = (raw or "").strip().lower()
+    if raw in ("", "off", "no", "0", "нет"):
+        return None
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", raw)
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        raise ConfigError(f"{name} — время «ЧЧ:ММ» или off, сейчас: {raw!r}")
+    return int(m.group(1)), int(m.group(2))
 
 
 # ---------------------------------------------------------------- каталог
