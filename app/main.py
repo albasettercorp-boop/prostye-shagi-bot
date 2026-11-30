@@ -57,6 +57,42 @@ def make_tg_session(settings):
     return session
 
 
+async def apply_profile(bot, catalog, state_file: Path) -> None:
+    """Аватарка и описания бота из products.yaml (bot.avatar / description / short_description).
+    Ставим только то, что изменилось с прошлого запуска (Telegram ограничивает частоту смены фото).
+    Ошибка здесь не мешает боту работать."""
+    import hashlib
+    import json
+
+    from aiogram.types import FSInputFile, InputProfilePhotoStatic
+    try:
+        state = json.loads(state_file.read_text()) if state_file.exists() else {}
+    except (OSError, ValueError):
+        state = {}
+    want = {"description": catalog.description, "short_description": catalog.short_description}
+    if catalog.avatar and catalog.avatar.is_file():
+        want["avatar"] = hashlib.sha256(catalog.avatar.read_bytes()).hexdigest()
+    changed = False
+    try:
+        if want["description"] and state.get("description") != want["description"]:
+            await bot.set_my_description(description=want["description"])
+            state["description"] = want["description"]; changed = True
+        if want["short_description"] and state.get("short_description") != want["short_description"]:
+            await bot.set_my_short_description(short_description=want["short_description"])
+            state["short_description"] = want["short_description"]; changed = True
+        if want.get("avatar") and state.get("avatar") != want["avatar"]:
+            await bot.set_my_profile_photo(photo=InputProfilePhotoStatic(photo=FSInputFile(catalog.avatar)))
+            state["avatar"] = want["avatar"]; changed = True
+            log.info("Аватарка бота обновлена")
+    except Exception as e:  # noqa: BLE001
+        log.warning("Не удалось обновить профиль бота: %r", e)
+    if changed:
+        try:
+            state_file.write_text(json.dumps(state, ensure_ascii=False))
+        except OSError as e:
+            log.warning("Не удалось сохранить %s: %r", state_file, e)
+
+
 async def get_me_with_retry(bot, attempts: int = 5):
     """getMe с повторами: короткий сбой сети при старте не должен ронять сервис."""
     from aiogram.exceptions import TelegramNetworkError
@@ -98,6 +134,7 @@ async def run(settings, catalog) -> None:
     dp = Dispatcher()
     dp.include_router(build_router(funnel))
     await setup_commands(bot, settings.admin_ids)
+    await apply_profile(bot, catalog, Path(settings.db_path).parent / "profile_state.json")
 
     app = build_app(funnel, settings.public_dir)
     runner = web.AppRunner(app, access_log=None)

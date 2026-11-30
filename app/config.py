@@ -510,6 +510,11 @@ class Catalog:
     care_send_time: tuple[int, int] = (12, 0)
     start_mode: str = "link"                # link | menu (см. START_MODES)
     reply_cooldown_minutes: float = 10.0    # ответ на произвольный текст — не чаще раза в N минут на человека
+    # Профиль бота (ставит сам бот при запуске, если изменилось): аватарка .jpg, описание до «Запустить»
+    # (до 512 знаков) и короткое описание в профиле (до 120 знаков). Общие для всех продуктов — бот один.
+    avatar: Path | None = None
+    description: str = ""
+    short_description: str = ""
 
     def by_code_word(self, text: str | None) -> Product | None:
         norm = normalize_word(text or "")
@@ -869,7 +874,21 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
         raise ConfigError("bot.reply_cooldown_minutes должно быть числом") from e
     if cooldown < 0:
         raise ConfigError("bot.reply_cooldown_minutes не может быть отрицательным")
+    avatar = None
+    if bot.get("avatar"):
+        avatar = Path(str(bot["avatar"]))
+        if not avatar.is_absolute():
+            avatar = root / avatar
+        if avatar.suffix.lower() not in (".jpg", ".jpeg"):
+            raise ConfigError(f"bot.avatar: только .jpg (так требует Telegram), сейчас: {bot['avatar']!r}")
+    description = str(bot.get("description") or "").strip()
+    short_description = str(bot.get("short_description") or "").strip()
+    if len(description) > 512:
+        raise ConfigError(f"bot.description: до 512 знаков, сейчас {len(description)}")
+    if len(short_description) > 120:
+        raise ConfigError(f"bot.short_description: до 120 знаков, сейчас {len(short_description)}")
     return Catalog(
+        avatar=avatar, description=description, short_description=short_description,
         bot_name=str(bot.get("name") or "Бот"),
         common={str(k): str(v) for k, v in (bot.get("texts") or {}).items()},
         products=products,
