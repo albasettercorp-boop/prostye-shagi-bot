@@ -12,11 +12,19 @@ TEST_URL=https://api.telegram.org/
 [ "$(id -u)" = "0" ] || { echo "Запустите от root"; exit 1; }
 [ -f "$ENV" ] || { echo "Нет файла $ENV — сначала установите бота"; exit 1; }
 
-echo "Данные прокси возьмите в личном кабинете продавца прокси."
+echo "Данные прокси возьмите в личном кабинете продавца прокси (раздел «Мои прокси»)."
+echo "Можно вставить строку целиком: IP:порт или IP:порт:логин:пароль"
 read -rp "IP прокси: " P_IP
-read -rp "Порт: " P_PORT
-read -rp "Логин: " P_USER
-read -rsp "Пароль (символы не видны, это нормально): " P_PASS; echo
+P_IP=$(echo "$P_IP" | tr -d '[:space:]')
+P_PORT=""; P_USER=""; P_PASS=""
+if [[ "$P_IP" == *:* ]]; then
+  IFS=':' read -r _ip _port _user _pass <<< "$P_IP"
+  P_IP="$_ip"; P_PORT="$_port"; P_USER="${_user:-}"; P_PASS="${_pass:-}"
+  echo "   IP: $P_IP, порт: $P_PORT"
+fi
+[ -n "$P_PORT" ] || read -rp "Порт (цифры после двоеточия в адресе прокси): " P_PORT
+[ -n "$P_USER" ] || read -rp "Логин: " P_USER
+[ -n "$P_PASS" ] || { read -rsp "Пароль (символы не видны, это нормально): " P_PASS; echo; }
 P_IP=$(echo "$P_IP" | tr -d '[:space:]'); P_PORT=$(echo "$P_PORT" | tr -d '[:space:]')
 P_USER=$(echo "$P_USER" | tr -d '[:space:]'); P_PASS=$(printf '%s' "$P_PASS" | tr -d '\r\n')
 [[ "$P_PORT" =~ ^[0-9]+$ ]] || { echo "❌ Порт должен быть числом"; exit 1; }
