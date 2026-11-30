@@ -33,7 +33,7 @@ enc() { python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[
 CRED="$(enc "$P_USER"):$(enc "$P_PASS")@$P_IP:$P_PORT"
 
 try() {  # $1 — схема для curl, печатает HTTP-код
-  curl -sS -m 25 -o /dev/null -w '%{http_code}' -x "$1://$CRED" "$TEST_URL" 2>/dev/null || true
+  curl --noproxy '' -sS -m 25 -o /dev/null -w '%{http_code}' -x "$1://$CRED" "$TEST_URL" 2>/dev/null || true
 }
 
 SCHEME=""
