@@ -119,6 +119,9 @@ class Settings:
     quiet_hours: tuple[int, int] | None = (21, 10)
     consent_mode: str = "notice"  # notice | click
     scheduler_interval_sec: int = 20
+    tg_force_ipv4: bool = True   # TG_FORCE_IPV4: соединяться с api.telegram.org только по IPv4 (сломанный IPv6 на VPS → таймауты)
+    tg_proxy: str = ""           # TG_PROXY: http(s)://… или socks5://user:pass@host:port, если Telegram API с сервера недоступен напрямую
+    tg_timeout_sec: int = 60     # TG_TIMEOUT_SEC: таймаут запроса к Telegram API
 
     def rk_passwords(self, is_test: bool) -> tuple[str, str]:
         """Пароли №1 и №2 для боевого или тестового режима.
@@ -206,6 +209,9 @@ def load_settings() -> Settings:
         rk_test_password1=_env("RK_TEST_PASSWORD1"),
         rk_test_password2=_env("RK_TEST_PASSWORD2"),
         rk_is_test=_env_bool("RK_IS_TEST", True),
+        tg_force_ipv4=_env_bool("TG_FORCE_IPV4", True),
+        tg_proxy=_env("TG_PROXY"),
+        tg_timeout_sec=_env_int("TG_TIMEOUT_SEC", 60),
         rk_hash_algo=algo,
         rk_send_receipt=_env_bool("RK_SEND_RECEIPT", False),
         rk_receipt_tax=_env("RK_RECEIPT_TAX", "none"),

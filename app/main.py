@@ -42,6 +42,35 @@ def check(settings, catalog) -> int:
     return 1 if problems else 0
 
 
+def make_tg_session(settings):
+    """Сессия к Telegram API: по умолчанию только IPv4 (на части VPS IPv6 есть, но не работает — запросы висят
+    до таймаута), при необходимости — через прокси TG_PROXY."""
+    import socket
+
+    from aiogram.client.session.aiohttp import AiohttpSession
+
+    session = AiohttpSession(proxy=settings.tg_proxy or None, timeout=settings.tg_timeout_sec)
+    if settings.tg_force_ipv4 and not settings.tg_proxy:
+        session._connector_init["family"] = socket.AF_INET
+    return session
+
+
+async def get_me_with_retry(bot, attempts: int = 5):
+    """getMe с повторами: короткий сбой сети при старте не должен ронять сервис."""
+    from aiogram.exceptions import TelegramNetworkError
+
+    delay = 3
+    for i in range(1, attempts + 1):
+        try:
+            return await bot.get_me()
+        except TelegramNetworkError as e:
+            if i == attempts:
+                raise
+            log.warning("Telegram API недоступен (%s), попытка %d/%d, жду %d с", e, i, attempts, delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 30)
+
+
 async def run(settings, catalog) -> None:
     from aiogram import Bot, Dispatcher
     from aiogram.client.default import DefaultBotProperties
@@ -55,8 +84,9 @@ async def run(settings, catalog) -> None:
     from .web import build_app
 
     db = DB(settings.db_path, settings.rk_inv_id_start)
-    bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    me = await bot.get_me()
+    bot = Bot(settings.bot_token, session=make_tg_session(settings),
+              default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    me = await get_me_with_retry(bot)
     if not settings.bot_username:
         settings.bot_username = me.username or ""
     log.info("Бот @%s запущен", me.username)
