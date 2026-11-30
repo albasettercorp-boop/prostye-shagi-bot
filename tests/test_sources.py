@@ -104,3 +104,11 @@ async def test_queued_tagged_starts_answered_once(funnel, messenger, db, clock):
         await funnel.start(U1, "anna", "Анна", "plan2027-r1", sent_at=sent + i * 600)
     ev = events(db, U1)
     assert ev.count("start") == 1 and ev.count("start_repeat") == 2 and ev.count("src:r1") == 1
+
+
+async def test_admin_texts_are_safe_for_html_parse_mode(funnel, clock):
+    """Бот шлёт с parse_mode=HTML: «<…>» в тексте Telegram не примет, сообщение не уйдёт."""
+    await funnel.start(U1, None, None, "plan2027-r1")
+    await pay(funnel, "s", "plan2027", U1)
+    for text in (funnel.sources_text(), funnel.sources_text(include_test=True), funnel.daily_report_text(DAY)):
+        assert "<" not in text and ">" not in text

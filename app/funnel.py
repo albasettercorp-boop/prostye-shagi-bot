@@ -1604,7 +1604,7 @@ class Funnel:
     def sources_text(self, include_test: bool = False) -> str:
         """/src — откуда пришли люди и оплаты по меткам ссылок, за всё время, по каждому продукту."""
         lines = ["🔗 Откуда пришли — по меткам в ссылках (всё время)",
-                 f"Ссылка с меткой: {self.s.bot_link}?start=<ключ>-<метка>, например ?start=plan2027-r1"]
+                 f"Ссылка с меткой: {self.s.bot_link}?start=КЛЮЧ-МЕТКА, например ?start=plan2027-r1"]
         for key, p in self.catalog.products.items():
             rows = self._by_source(key, include_test=include_test)
             if not rows and not p.active:
