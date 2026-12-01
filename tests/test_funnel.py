@@ -99,6 +99,26 @@ async def test_consent_click_mode(funnel, messenger):
     assert funnel.db.one("SELECT COUNT(*) c FROM scheduled")["c"] == 2  # дожимы запланированы после согласия
 
 
+async def test_product_btn_get_gates_magnet_in_notice_mode(funnel, messenger):
+    """texts.btn_get продукта (слоги): даже в режиме notice сначала боль + своя кнопка, файл — после нажатия;
+    texts.btn_more продукта заменяет общую подпись кнопки под файлом."""
+    p = funnel.catalog.get("mama")
+    p.texts["btn_get"] = "🎲 Забрать ходилку"
+    p.texts["btn_more"] = "Купить — {price}"
+    await funnel.start(U, None, None, "mama")
+    assert messenger.files_to(U) == []
+    first = messenger.to(U)[-1]
+    assert first["text"].startswith("Привет, курс") and "Нажимая" not in first["text"]
+    assert first["kb"][0][0].text == "🎲 Забрать ходилку" and first["kb"][0][0].callback == "get:mama"
+    await funnel.consent_given(U, "mama")
+    assert messenger.files_to(U) == ["Лид курс.pdf"]
+    f = [m for m in messenger.to(U) if m["type"] == "file"][-1]
+    assert f["kb"][0][0].text.startswith("Купить — 1") and f["kb"][0][0].callback == "buy:mama"
+    assert funnel.db.one("SELECT COUNT(*) c FROM scheduled")["c"] == 2
+    await funnel.start(U, None, None, "mama")          # файл уже выдан — повторный /start присылает его сразу
+    assert messenger.files_to(U) == ["Лид курс.pdf", "Лид курс.pdf"]
+
+
 # ---------------------------------------------------------------- дожимы
 
 

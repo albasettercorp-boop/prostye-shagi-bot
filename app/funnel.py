@@ -537,11 +537,16 @@ class Funnel:
             await self._quiz_entry(tg_id, product, is_new)
             return
         lead = self.db.one("SELECT magnet_sent FROM leads WHERE tg_id=? AND product_key=?", (tg_id, key))
-        if self.s.consent_mode == "click" and not (lead and lead["magnet_sent"]):
+        # Кнопка перед файлом: везде в режиме click, а у продукта с texts.btn_get — и в режиме notice
+        # (слоги: «боль + [Забрать ходилку]» → файл). Подпись кнопки продукта важнее общей.
+        btn_get = self.ptext(product, "btn_get")
+        if (self.s.consent_mode == "click" or btn_get) and not (lead and lead["magnet_sent"]):
+            text = self.ptext(product, "welcome").rstrip()
+            if self.s.consent_mode == "click":
+                text = (text + "\n\n" + self.common("consent_text")).strip()
             await self.m.send_text(
-                tg_id,
-                (self.ptext(product, "welcome").rstrip() + "\n\n" + self.common("consent_text")).strip(),
-                [[Button(self.common("btn_consent") or "Получить файл", callback=f"get:{key}")]],
+                tg_id, text,
+                [[Button(btn_get or self.common("btn_consent") or "Получить файл", callback=f"get:{key}")]],
             )
             return
         await self.send_magnet(tg_id, product, first_time=is_new)
@@ -618,7 +623,8 @@ class Funnel:
             if res == BLOCKED:
                 return
         kb = [[Button(
-            self.common("btn_more", short=product.short, price=rub(product.price)) or "Полная версия",
+            self.ptext(product, "btn_more")
+            or self.common("btn_more", short=product.short, price=rub(product.price)) or "Полная версия",
             callback=f"buy:{product.key}",
         )]]
         if product.lead_magnet and product.lead_magnet.exists:

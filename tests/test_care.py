@@ -360,7 +360,7 @@ def test_shipped_config_matches_task():
     assert "{support}" in cat.common["help"]
     for p in cat.products.values():
         for step in p.care:
-            if p.key != "plan2027":  # тексты планера уже не черновые
+            if p.key not in ("plan2027", "slogi"):  # тексты планера и слогов уже не черновые
                 assert step.text.startswith("[ЧЕРНОВИК]")
             assert len(step.text.strip().splitlines()) <= 3
             assert "слил" not in step.text.lower()
