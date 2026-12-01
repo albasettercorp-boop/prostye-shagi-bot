@@ -354,13 +354,14 @@ def test_shipped_config_matches_task():
     for bad in ("на год", "стр.", "чаще всего", "своя страница", "18 страниц"):
         assert bad not in plan_texts, bad
     assert [s.after_days for s in mama.care] == [2, 5] and mama.release is not None
-    assert [s.after_days for s in slogi.care] == [3, 7]
+    assert [s.after_days for s in slogi.care] == [5]  # одна просьба о честном отзыве (Владимир, 01.12.2026)
+    assert [x.path.name for x in slogi.paid_extra] == ["paid_slogi_telefon.pdf"]
     assert cat.care_min_gap_hours == 72 and cat.care_quiet_hours == (21, 10)
     assert "prostyeshagi@yandex.com" in cat.support and "+7 968 996-66-60" in cat.support
     assert "{support}" in cat.common["help"]
     for p in cat.products.values():
         for step in p.care:
-            if p.key != "plan2027":  # тексты планера уже не черновые
+            if p.key not in ("plan2027", "slogi"):  # тексты планера и слогов уже не черновые
                 assert step.text.startswith("[ЧЕРНОВИК]")
             assert len(step.text.strip().splitlines()) <= 3
             assert "слил" not in step.text.lower()

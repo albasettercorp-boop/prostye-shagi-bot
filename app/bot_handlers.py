@@ -117,6 +117,12 @@ def build_router(funnel: Funnel) -> Router:
             return
         await message.answer(funnel.notify_release_text(command.args))
 
+    @r.message(Command("reset"))
+    async def on_reset(message: Message, command: CommandObject) -> None:
+        if not message.from_user or message.from_user.id not in admins:
+            return  # для остальных команды как будто нет
+        await message.answer(funnel.reset_self_text(message.from_user.id, command.args))
+
     @r.callback_query(F.data.startswith("prod:"))
     async def on_product(cb: CallbackQuery) -> None:
         await cb.answer()
