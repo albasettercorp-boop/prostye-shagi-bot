@@ -616,6 +616,7 @@ async def test_course_by_link_has_no_quiz(fn, messenger, db):
 
 
 async def test_inactive_slogi_coming_soon(fn, messenger, db):
+    fn.catalog.get("slogi").active = False   # в боевом конфиге включён с 01.12.2026; проверяем «скоро будет»
     await fn.start(U, "user", "Аня", "slogi")
     [m] = messenger.to(U)
     assert m["text"] == "Скоро будет! «Слоги без слёз» мы как раз доделываем — загляни сюда чуть позже."

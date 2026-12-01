@@ -543,7 +543,7 @@ class Funnel:
         if (self.s.consent_mode == "click" or btn_get) and not (lead and lead["magnet_sent"]):
             text = self.ptext(product, "welcome").rstrip()
             if self.s.consent_mode == "click":
-                text = (text + "\n\n" + self.common("consent_text")).strip()
+                text = (text + "\n\n" + (self.ptext(product, "consent_text") or self.common("consent_text"))).strip()
             await self.m.send_text(
                 tg_id, text,
                 [[Button(btn_get or self.common("btn_consent") or "Получить файл", callback=f"get:{key}")]],
