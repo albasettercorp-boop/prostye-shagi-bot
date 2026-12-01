@@ -105,6 +105,12 @@ class TelegramMessenger:
         status, _ = await self._call(tg_id, self.bot.edit_message_reply_markup, chat_id=tg_id, message_id=message_id)
         return status
 
+    async def delete_message(self, tg_id: int, message_id: int) -> str:
+        """Убрать сообщение бота (deleteMessage): последний вопрос самотеста, когда итог пришёл картинкой.
+        Telegram даёт удалить своё сообщение в течение 48 часов; не вышло — ERROR, вызывающий снимет кнопки."""
+        status, _ = await self._call(tg_id, self.bot.delete_message, chat_id=tg_id, message_id=message_id)
+        return status
+
     async def send_file(self, tg_id: int, spec: FileSpec, caption: str = "",
                         keyboard: Keyboard | None = None) -> str:
         try:

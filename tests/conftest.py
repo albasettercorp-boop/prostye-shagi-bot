@@ -111,6 +111,8 @@ class FakeMessenger:
         self.stripped: list[int] = []
         self.edit_fails: set[int] = set()   # message_id, которые «нельзя изменить» (Telegram ответил ошибкой)
         self.archive: list[dict] = []       # после clear() сообщения остаются в чате — их можно править
+        self.deleted: list[int] = []        # какие сообщения бот удалил (delete_message)
+        self.delete_fails: set[int] = set() # message_id, которые «нельзя удалить»
         self._mid = 0
 
     def _find(self, tg_id, message_id):
@@ -143,6 +145,17 @@ class FakeMessenger:
             return ERROR
         msg["kb"] = []
         self.stripped.append(message_id)
+        return OK
+
+    async def delete_message(self, tg_id, message_id):
+        """Сообщение пропадает из чата (из sent), id — в deleted."""
+        msg = self._find(tg_id, message_id)
+        if msg is None or message_id in self.delete_fails:
+            return ERROR
+        for lst in (self.sent, self.archive):
+            if msg in lst:
+                lst.remove(msg)
+        self.deleted.append(message_id)
         return OK
 
     async def send_file(self, tg_id, spec, caption="", keyboard=None):

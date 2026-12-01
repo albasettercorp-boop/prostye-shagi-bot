@@ -818,19 +818,63 @@ def test_config_by_quiz_without_quiz_needs_text(tmp_path):
         _load(tmp_path, bad)
 
 
-async def test_type_card_after_diagnosis_before_pdf(root, click, db, messenger):
-    """30.11: после диагноза приходит карточка «Твой тип срыва — …» (картинка своего типа), затем PDF и продажа."""
+def _card_funnel(root, click, db, messenger):
     shutil.copytree(ROOT / "files" / "plan2027" / "cards", root / "files" / "plan2027" / "cards")
     cat2 = load_catalog(ROOT / "products.yaml", root)
-    f = Funnel(click, cat2, db, messenger, clock=Clock(dt(2026, 11, 29, 14)))
+    assert all(t.card and t.card.exists for t in cat2.get(KEY).types)
+    return Funnel(click, cat2, db, messenger, clock=Clock(dt(2026, 11, 29, 14)))
+
+
+async def test_type_card_and_diagnosis_in_one_message(root, click, db, messenger):
+    """01.12: итог теста — одно сообщение: карточка «Твой тип срыва — …» и диагноз подписью под ней.
+    Сообщение с последним вопросом убрано; дальше PDF и продажа."""
+    f = _card_funnel(root, click, db, messenger)
+    await begin(f)
+    qmid = db.get_quiz(U, KEY)["msg_id"]
+    await answer(f, db, answers_for(1, 5, 2, 1))
+    kinds = [x["type"] for x in messenger.to(U)]
+    assert kinds == ["text", "photo", "file", "text"], kinds   # приветствие, карточка с диагнозом, PDF, продажа
+    photo = messenger.to(U)[1]
+    row = db.get_quiz(U, KEY)
+    assert photo["file"] == f"type_{row['result']}.png"
+    assert photo["text"] == f.quiz_diag_text(f.catalog.get(KEY), row)       # диагноз целиком — в подписи
+    assert "Твой тип" in photo["text"] and "Сделай сегодня" in photo["text"]
+    assert qmid in messenger.deleted and row["msg_id"] is None
+    assert not any("Вопрос" in (x.get("text") or "") for x in messenger.to(U))
+
+
+async def test_card_result_question_not_deleted_then_buttons_removed(root, click, db, messenger):
+    f = _card_funnel(root, click, db, messenger)
+    await begin(f)
+    qmid = db.get_quiz(U, KEY)["msg_id"]
+    messenger.delete_fails.add(qmid)
+    await answer(f, db, answers_for(1, 5, 2, 1))
+    assert qmid in messenger.stripped and [x["type"] for x in messenger.to(U)][-3:] == ["photo", "file", "text"]
+
+
+async def test_too_long_diagnosis_falls_back_to_text_then_card(root, click, db, messenger, monkeypatch):
+    """Подпись к фото — до 1024 знаков: не влезло — как раньше, диагноз текстом в сообщении теста, карточка следом."""
+    import app.funnel as fm
+    monkeypatch.setattr(fm, "TG_CAPTION_MAX", 50)
+    f = _card_funnel(root, click, db, messenger)
     await begin(f)
     await answer(f, db, answers_for(1, 5, 2, 1))
     kinds = [x["type"] for x in messenger.to(U)]
-    assert kinds == ["text", "text", "photo", "file", "text"], kinds   # приветствие, диагноз, карточка, PDF, продажа
-    photo = next(x for x in messenger.to(U) if x["type"] == "photo")
-    result = db.get_quiz(U, KEY)["result"]
-    assert photo["file"] == f"type_{result}.png"
-    assert all(t.card and t.card.exists for t in cat2.get(KEY).types)
+    assert kinds == ["text", "text", "photo", "file", "text"], kinds
+    assert "Твой тип" in messenger.to(U)[1]["text"] and not messenger.deleted
+
+
+def test_every_type_diagnosis_fits_photo_caption(root, click, db, messenger):
+    """Реальные тексты всех 4 типов (с пометками «везде ≤ 2» и «два типа») влезают в подпись к фото."""
+    from app.funnel import TG_CAPTION_MAX, caption_len
+    f = _card_funnel(root, click, db, messenger)
+    p = f.catalog.get(KEY)
+    keys = [t.key for t in p.types]
+    for t in keys:
+        other = next(k for k in keys if k != t)
+        for answers, tie in (("2" * 12, None), ("0" * 12, None), ("2" * 12, f"{t},{other}")):
+            row = {"result": t, "answers": answers, "tie": tie}
+            assert caption_len(f.quiz_diag_text(p, row)) <= TG_CAPTION_MAX, (t, tie)
 
 
 def test_lead_and_paid_files_have_covers():
