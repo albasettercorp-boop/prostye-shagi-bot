@@ -515,6 +515,14 @@ products:
         • называй звук «м», а не букву «эм»;
         • две ошибки подряд — заканчивай на слоге, который точно получается;
         • занятие не идёт — вернись на 2 занятия назад; слёзы — SOS-карточки на стр. 67–68.
+    preview_album:
+      caption: "Так выглядит тренажёр изнутри 👆 Настоящие страницы: обложка, занятие с письмом Слогуши, лист для тебя с готовыми фразами, трекер «30 звёзд» и диплом."
+      photos:
+        - files/slogi/preview/1_cover.png
+        - files/slogi/preview/2_lesson.png
+        - files/slogi/preview/3_parent.png
+        - files/slogi/preview/4_stars.png
+        - files/slogi/preview/5_diploma.png
     texts:
       welcome: |
         Знает буквы, но читает «М… А…» и через 3 минуты говорит «не буду»?
