@@ -523,13 +523,12 @@ products:
           filename: "Слоги без слёз — для телефона.pdf"
           caption: "Версия для телефона: без принтера, ребёнок показывает пальцем."
     preview_album:
-      caption: "Так выглядит тренажёр изнутри 👆 Настоящие страницы: обложка, занятие с письмом Слогуши, лист для тебя с готовыми фразами, трекер «30 звёзд» и диплом."
+      caption: "Так выглядит тренажёр изнутри 👆 Лист для тебя с готовыми фразами, занятие для ребёнка, версия для телефона и SOS-карточка на трудный вечер."
       photos:
-        - files/slogi/preview/1_cover.png
+        - files/slogi/preview/1_parent.png
         - files/slogi/preview/2_lesson.png
-        - files/slogi/preview/3_parent.png
-        - files/slogi/preview/4_stars.png
-        - files/slogi/preview/5_diploma.png
+        - files/slogi/preview/3_phone.png
+        - files/slogi/preview/4_sos.png
     texts:
       welcome: |
         Знает буквы, но читает «М… А…» и через 3 минуты говорит «не буду»?
