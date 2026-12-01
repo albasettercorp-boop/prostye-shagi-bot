@@ -1193,6 +1193,26 @@ class Funnel:
         return (f"Рассылка «{self.catalog.get(key).title}»: в очереди {r['queued']}, уже получали {r['already']}, "
                 f"отказались от напоминаний {r['optout']}, заблокировали бота {r['blocked']}. Отправка: {when}.")
 
+    def reset_self_text(self, tg_id: int, arg: str | None) -> str:
+        """Админ-команда /reset <продукт>: стирает СВОЙ путь по продукту (заявка, события, тест, дожимы,
+        отказ от напоминаний, тестовые заказы), чтобы пройти воронку заново как новый человек.
+        Боевые оплаченные заказы не трогает: если продукт куплен по-настоящему, это скажет."""
+        key = (arg or "").strip().split()[0] if (arg or "").strip() else ""
+        if not key or not self.catalog.get(key):
+            return f"Использование: /reset <продукт>\nПродукты: {', '.join(self.catalog.products)}"
+        args = (tg_id, key)
+        n_jobs = self.db.ex("DELETE FROM scheduled WHERE tg_id=? AND product_key=?", args).rowcount
+        self.db.ex("DELETE FROM leads WHERE tg_id=? AND product_key=?", args)
+        n_ev = self.db.ex("DELETE FROM events WHERE tg_id=? AND product_key=?", args).rowcount
+        self.db.ex("DELETE FROM quiz WHERE tg_id=? AND product_key=?", args)
+        self.db.ex("DELETE FROM care_optout WHERE tg_id=? AND product_key=?", args)
+        n_test = self.db.ex("DELETE FROM orders WHERE tg_id=? AND product_key=? AND is_test=1", args).rowcount
+        real = self.db.one("SELECT COUNT(*) c FROM orders WHERE tg_id=? AND product_key=? AND status='paid'", args)["c"]
+        tail = ("\nВнимание: есть настоящая оплата этого продукта — по ссылке бот сразу пришлёт полный файл."
+                if real else "")
+        return (f"Готово: путь по «{self.catalog.get(key).title}» обнулён (событий {n_ev}, дожимов {n_jobs}, "
+                f"тестовых заказов {n_test}). Открой ссылку ?start={key} — всё пойдёт как у нового человека.{tail}")
+
     async def handle_text(self, tg_id: int, username: str | None, first_name: str | None, text: str | None) -> None:
         """Обычное сообщение (текст, стикер, фото…). Если человек сам написал кодовое слово
         (СТАРТ, АНТИСЛИВ) — молча открываем продукт, как по ссылке. Писать слово бот нигде не предлагает.

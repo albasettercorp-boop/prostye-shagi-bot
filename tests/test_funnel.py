@@ -119,6 +119,23 @@ async def test_product_btn_get_gates_magnet_in_notice_mode(funnel, messenger):
     assert messenger.files_to(U) == ["Лид курс.pdf", "Лид курс.pdf"]
 
 
+async def test_reset_self_starts_product_from_scratch(funnel, messenger):
+    """/reset <продукт> (админ): свой путь обнуляется — снова кнопка перед файлом, дожимы ставятся заново."""
+    p = funnel.catalog.get("mama")
+    p.texts["btn_get"] = "🎲 Забрать ходилку"
+    await funnel.start(U, None, None, "mama")
+    await funnel.consent_given(U, "mama")
+    assert messenger.files_to(U) == ["Лид курс.pdf"]
+    out = funnel.reset_self_text(U, "mama")
+    assert out.startswith("Готово") and "?start=mama" in out
+    assert funnel.db.one("SELECT COUNT(*) c FROM leads WHERE tg_id=?", (U,))["c"] == 0
+    assert funnel.db.one("SELECT COUNT(*) c FROM scheduled WHERE tg_id=?", (U,))["c"] == 0
+    await funnel.start(U, None, None, "mama")
+    assert messenger.files_to(U) == ["Лид курс.pdf"]            # файл не пришёл сразу — снова кнопка
+    assert messenger.to(U)[-1]["kb"][0][0].text == "🎲 Забрать ходилку"
+    assert "Использование" in funnel.reset_self_text(U, "nope")
+
+
 # ---------------------------------------------------------------- дожимы
 
 
