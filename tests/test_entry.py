@@ -360,3 +360,34 @@ def test_shipped_config_entry_and_slogi():
     assert "ссылк" in cat.common["start_no_link"].lower()
     assert "слов" not in DEFAULT_NO_LINK.lower()
     assert "{title}" in cat.common["coming_soon"]
+
+
+# ---------------------------------------------------------------- /start без метки: кнопки продуктов
+
+
+async def test_bare_start_with_start_menu_shows_product_buttons(funnel, messenger, db):
+    """Метка из ссылки потерялась (ссылку открыли во встроенном браузере) — человек выбирает продукт
+    кнопкой, ничего не вводя; кнопка открывает продукт как переход по ссылке."""
+    funnel.catalog.common["start_menu"] = "Выбери 👇"
+    await funnel.start(U, None, None, None)
+    msgs = messenger.to(U)
+    assert [m["text"] for m in msgs] == ["Выбери 👇"]
+    cbs = all_callbacks(messenger)
+    assert cbs and all(c.startswith("prod:") for c in cbs)
+    assert all(b.text[:1].isupper() for row in msgs[0]["kb"] for b in row)
+    messenger.clear()
+    await funnel.handle_text(U, None, None, "привет")      # сразу после — антиспам, молчим
+    assert messenger.to(U) == []
+
+
+async def test_bare_start_menu_not_used_for_free_text(funnel, messenger):
+    funnel.catalog.common["start_menu"] = "Выбери 👇"
+    await funnel.handle_text(U, None, None, "привет")
+    assert texts(messenger) == [NO_LINK] and all_callbacks(messenger) == []
+
+
+def test_shipped_config_has_start_menu():
+    cat = load_catalog(ROOT / "products.yaml", ROOT)
+    t = cat.common["start_menu"]
+    assert "выбери" in t.lower() and len(t.strip().splitlines()) == 1
+    assert all(cat.products[k].in_menu for k in ("mama", "plan2027", "slogi"))

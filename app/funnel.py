@@ -444,7 +444,7 @@ class Funnel:
     def menu_keyboard(self) -> Keyboard:
         today = self.today()
         return [
-            [Button(p.short, callback=f"prod:{p.key}")]
+            [Button(p.short[:1].upper() + p.short[1:], callback=f"prod:{p.key}")]
             for p in self.catalog.products.values()
             if p.in_menu and p.is_on_sale(today)
         ]
@@ -490,6 +490,14 @@ class Funnel:
         if payload and not product:
             self.db.log_event(tg_id, None, f"start_unknown:{payload[:64]}", now)
         if not product:
+            if self.catalog.start_mode == "link" and self.common("start_menu") and self.menu_keyboard():
+                # /start без метки: метка могла потеряться по дороге (ссылку открыли во встроенном браузере
+                # приложения) — даём выбрать продукт кнопкой, ничего не вводя.
+                now = self.now()
+                self.db.log_event(tg_id, None, NO_LINK_EVENT, now)
+                res = await self.m.send_text(tg_id, self.common("start_menu"), self.menu_keyboard())
+                self._send_result(tg_id, res)
+                return
             await self.show_entry(tg_id)
             return
         # Несколько старых /start подряд (накопились, пока бот был недоступен) — отвечаем один раз,
