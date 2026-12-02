@@ -278,7 +278,7 @@ def test_shipped_followups_match_schedule():
     cat = load_catalog(ROOT / "products.yaml", ROOT)
     plan, mama, slogi = cat.products["plan2027"], cat.products["mama"], cat.products["slogi"]
     sched = lambda p: [(f.delay_minutes, f.day, f.at, f.on_date) for f in p.followups]  # noqa: E731
-    assert sched(mama) == [(30, None, None, None), (1440, None, None, None), (None, 3, (13, 0), None)]
+    assert sched(mama) == [(1440, None, None, None)]   # одно напоминание через сутки (Владимир, 02.12.2026)
     assert sched(slogi) == [(120, None, None, None), (None, 1, (18, 30), None), (None, 3, (18, 30), None)]  # 2 ч / 24 ч / 3-й день (Владимир, 01.12.2026)
     assert sched(plan) == [(30, None, None, None), (1440, None, None, None), (None, 3, (19, 30), None),
                            (None, None, (19, 30), date(2027, 1, 11)), (None, None, (19, 30), date(2027, 2, 26))]

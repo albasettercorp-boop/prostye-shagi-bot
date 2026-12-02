@@ -55,7 +55,7 @@ def answers_for(a: int, b: int, v: int, g: int) -> list[int]:
 def root(tmp_path):
     for rel in ("files/plan2027/lead_planer_2027.pdf", "files/plan2027/paid_planer_2027_a4.pdf",
                 "files/plan2027/paid_planer_2027_phone.pdf", "files/plan2027/paid_wallpaper_2027.png",
-                "files/mama/lead_pervyj_shag_10_minut.pdf", "files/mama/paid_kurs_5_vecherov.pdf"):
+                "files/mama/lead_besplatnye_prompty.pdf", "files/mama/paid_gid_20_formatov.pdf"):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_bytes(b"%PDF-1.4 test")
     shutil.copytree(ROOT / "files" / "plan2027" / "preview", tmp_path / "files" / "plan2027" / "preview")
@@ -65,7 +65,7 @@ def root(tmp_path):
 @pytest.fixture
 def cat(root):
     c = load_catalog(ROOT / "products.yaml", root)
-    c.products["mama"].active = True   # курс выключен в боевом конфиге до готовности (30.11); тесты проверяют его воронку
+    c.products["mama"].active = True   # гайд включён с 02.12.2026; оставлено, чтобы тесты не зависели от боевого флага
     return c
 
 
@@ -596,21 +596,22 @@ async def test_product_without_quiz_works_as_before(fn, messenger, db, cat):
 
 
 async def test_course_by_link_has_no_quiz(fn, messenger, db):
+    """Гайд: видео-урок (файла видео в репозитории нет — текст с той же кнопкой) → «Досмотрел» → промпты с оффером."""
     await fn.start(U, "user", "Аня", "mama")
     [w] = messenger.to(U)
-    assert w["text"].startswith("Привет! Держи обещанный файл «Первый шаг за 10 минут».")
-    assert labels(w) == [["Получить файл"]] and cbs(w) == ["get:mama"]
+    assert w["text"].startswith("Бесплатный урок: как собрать свой мини-продукт")
+    assert labels(w) == [["Досмотрел ✓"]] and cbs(w) == ["get:mama"]
     await fn.consent_given(U, "mama")
     f1 = messenger.to(U)[-1]
-    assert f1["type"] == "file" and f1["file"] == "Первый шаг за 10 минут.pdf"
-    assert labels(f1) == [[f"Полная версия — {rub(1490)}"]]
+    assert f1["type"] == "file" and f1["file"] == "Промпты для мини-продукта — бесплатно.pdf"
+    assert labels(f1) == [[f"Забрать гайд за {rub(1299)}"]]
     jobs = db.q("SELECT product_key, step FROM scheduled WHERE tg_id=? ORDER BY step", (U,))
-    assert [(r["product_key"], r["step"]) for r in jobs] == [("mama", 0), ("mama", 1), ("mama", 2)]
+    assert [(r["product_key"], r["step"]) for r in jobs] == [("mama", 0)]
     messenger.clear()
-    await tick(fn, 30)
+    await tick(fn, 1440)
     [d] = messenger.to(U)
-    assert d["text"].startswith("Получилось пройти тест из «Первого шага»?")
-    assert labels(d) == [[f"Оплатить — {rub(1490)}"], ["Не напоминать"]]
+    assert d["text"].startswith("Промпты уже пробовал?")
+    assert labels(d) == [[f"Оплатить — {rub(1299)}"], ["Не напоминать"]]
     assert not any(c.startswith(("type:", "q", "look:")) for c in cbs(d))
     assert db.get_quiz(U, "mama") is None and await fn.quiz_start(U, "mama") is None
 
@@ -626,7 +627,7 @@ async def test_inactive_slogi_coming_soon(fn, messenger, db):
 @pytest.mark.parametrize("word,expect", [
     ("АНТИСЛИВ", ("Самотест «Почему я сливаюсь»", "qs:plan2027")), ("антислив", ("Самотест «Почему я сливаюсь»", "qs:plan2027")),
     ("Анти-слив!", ("Самотест «Почему я сливаюсь»", "qs:plan2027")),
-    ("СТАРТ", ("Привет! Держи обещанный файл", "get:mama")), ("старт", ("Привет! Держи обещанный файл", "get:mama")),
+    ("СТАРТ", ("Бесплатный урок", "get:mama")), ("старт", ("Бесплатный урок", "get:mama")),
 ])
 async def test_code_words_open_own_funnel(fn, messenger, word, expect):
     await fn.handle_text(U, "user", "Аня", word)
@@ -640,20 +641,16 @@ async def test_planner_quiz_does_not_disturb_course(fn, messenger, db):
     vals = answers_for(3, 5, 1, 2)                               # 4-й ответ — «да» словом
     await answer(fn, db, vals[:3])
     await fn.start(U, "user", "Аня", "mama")
-    assert messenger.to(U)[-1]["text"].startswith("Привет! Держи обещанный файл") and cbs(messenger.to(U)[-1]) == ["get:mama"]
+    assert messenger.to(U)[-1]["text"].startswith("Бесплатный урок") and cbs(messenger.to(U)[-1]) == ["get:mama"]
     await fn.consent_given(U, "mama")
-    assert messenger.to(U)[-1]["file"] == "Первый шаг за 10 минут.pdf"
+    assert messenger.to(U)[-1]["file"] == "Промпты для мини-продукта — бесплатно.pdf"
     assert db.get_quiz(U, KEY)["step"] == 3 and db.get_quiz(U, "mama") is None
     await fn.handle_text(U, "user", "Аня", "да")                 # «да» — ответ в тест планера, курс не трогает
     assert db.get_quiz(U, KEY)["answers"] == "".join(map(str, vals[:4]))
     messenger.clear()
     await tick(fn, 30)
     got = {m["text"].split("\n")[0]: m for m in messenger.to(U)}
-    assert set(got) == {"Ты остановился на вопросе 5 из 12 — осталось чуть-чуть 👇",
-                        "Получилось пройти тест из «Первого шага»? Тема с самым высоким баллом — это заготовка "
-                        "твоего первого продукта."}
-    course = next(m for m in messenger.to(U) if m["text"].startswith("Получилось"))
-    assert not any(c.startswith(("q", "type:")) for c in cbs(course))
+    assert set(got) == {"Ты остановился на вопросе 5 из 12 — осталось чуть-чуть 👇"}
     pay(db, key="mama")                                           # купил курс — тест планера продолжается
     await answer(fn, db, vals, start=4)
     assert db.get_quiz(U, KEY)["result"] == "tuman"
@@ -661,7 +658,7 @@ async def test_planner_quiz_does_not_disturb_course(fn, messenger, db):
     messenger.clear()
     await tick(fn, 24 * 60)
     assert [m["text"][:20] for m in messenger.to(U)] == [visible(fn.followup_text(
-        fn.catalog.get(KEY), fn.catalog.get(KEY).followups[1]))[:20]]   # курсу дожимов больше нет, планеру — №2
+        fn.catalog.get(KEY), fn.catalog.get(KEY).followups[1]))[:20]]   # гайд куплен — его напоминания нет, планеру — №2
 
 
 # ---------------------------------------------------------------- лимиты Telegram и HTML
@@ -738,7 +735,7 @@ async def test_stats_quiz(fn, messenger, db):
 
 async def test_stats_without_quiz_product(fn):
     s = fn.stats_text()
-    mama = s.split("курс «Мини-продукт» (mama)")[1].split("\n\n")[0]
+    mama = s.split("гайд «20 форматов мини-продуктов» (mama)")[1].split("\n\n")[0]
     assert "Самотест" not in mama
 
 
