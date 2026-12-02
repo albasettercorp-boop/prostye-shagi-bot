@@ -291,14 +291,18 @@ def test_shipped_followups_match_schedule():
 def test_shipped_followup_texts_follow_brand_rules(key):
     """Голос «ты/мы», без давления и выдуманных цифр: нет обращения на «вы», нет «осталось N мест»,
     «только сегодня», процентов и сумм дохода.
-    Длина: mama и slogi — не длиннее 3 строк. plan2027 — тексты плейбука продаж (S1, 3.2): одна мысль и одно
+    Длина: slogi — не длиннее 3 строк; mama — оффер по формуле ценности (решение Владимира 02.12.2026),
+    до 800 видимых знаков. plan2027 — тексты плейбука продаж (S1, 3.2): одна мысль и одно
     действие, до 800 видимых знаков; проценты — только цифры исследований из планера (в том же абзаце
     «исследовани…» или «эксперимент…»)."""
     p = load_catalog(ROOT / "products.yaml", ROOT).products[key]
     for f in p.followups:
         t = f.text
         low = t.lower()
-        if key == "plan2027":
+        if key == "mama":
+            assert visible_len(t) <= 800, (visible_len(t), t)
+            assert "%" not in low, t
+        elif key == "plan2027":
             assert visible_len(t) <= 800, (visible_len(t), t)
             for para in low.split("\n\n"):
                 if "%" in para:

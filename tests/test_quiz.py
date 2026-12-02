@@ -610,7 +610,7 @@ async def test_course_by_link_has_no_quiz(fn, messenger, db):
     messenger.clear()
     await tick(fn, 1440)
     [d] = messenger.to(U)
-    assert d["text"].startswith("Промпты уже пробовал?")
+    assert d["text"].startswith("Промпты попробовал?")
     assert labels(d) == [[f"Оплатить — {rub(1299)}"], ["Не напоминать"]]
     assert not any(c.startswith(("type:", "q", "look:")) for c in cbs(d))
     assert db.get_quiz(U, "mama") is None and await fn.quiz_start(U, "mama") is None
