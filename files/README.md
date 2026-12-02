@@ -6,7 +6,7 @@
 
 | Продукт | Лид-магнит (бесплатно) | Платный файл |
 |---|---|---|
-| mama | files/mama/lead_pervyj_shag_10_minut.pdf | files/mama/paid_kurs_5_vecherov.pdf |
+| mama | files/mama/lead_besplatnye_prompty.pdf (+ видео-урок files/mama/urok_mini_produkt.mp4, до 50 МБ, кладётся руками) | files/mama/paid_gid_20_formatov.pdf |
 | plan2027 | files/plan2027/lead_planer_2027.pdf | files/plan2027/paid_planer_2027.pdf |
 | slogi | files/slogi/lead_slogi_hodilka.pdf | files/slogi/paid_slogi_trenazher.pdf |
 

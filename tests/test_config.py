@@ -19,7 +19,7 @@ def test_shipped_products_yaml_is_valid():
         assert len(p.rk_description) <= 100
         assert p.price > 0
     mama, plan, slogi = cat.products["mama"], cat.products["plan2027"], cat.products["slogi"]
-    assert mama.price == 1490
+    assert mama.price == 1299   # гайд «20 форматов» (Владимир, 02.12.2026)
     assert slogi.price == 990
     # 29.11: допродажи выключены, пока курс не утверждён (архив — docs/upsell_archive.md)
     for p in (mama, plan, slogi):

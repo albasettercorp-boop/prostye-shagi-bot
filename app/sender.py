@@ -142,6 +142,32 @@ class TelegramMessenger:
             self.db.put_file_id(key, st.st_size, st.st_mtime, msg.document.file_id)
         return status
 
+    async def send_video(self, tg_id: int, spec: FileSpec, caption: str = "",
+                         keyboard: Keyboard | None = None) -> str:
+        """Видео-урок с подписью и кнопкой. Загрузка через Bot API — до 50 МБ, поэтому ролик кладём сжатым.
+        file_id кэшируем отдельно от документов (ключ «video:<путь>»)."""
+        try:
+            st = spec.path.stat()
+        except OSError as e:
+            log.error("Видео %s недоступно: %r", spec.path, e)
+            return ERROR
+        key = f"video:{spec.path}"
+        markup = to_markup(keyboard)
+        cached = self.db.get_file_id(key, st.st_size, st.st_mtime)
+        if cached:
+            status, _ = await self._call(tg_id, self.bot.send_video, chat_id=tg_id, video=cached,
+                                         caption=caption or None, reply_markup=markup, supports_streaming=True)
+            if status != ERROR:
+                return status
+            self.db.drop_file_id(key)
+        status, msg = await self._call(tg_id, self.bot.send_video, chat_id=tg_id,
+                                       video=FSInputFile(spec.path, filename=spec.filename),
+                                       caption=caption or None, reply_markup=markup, supports_streaming=True,
+                                       request_timeout=600)
+        if status == OK and msg is not None and getattr(msg, "video", None):
+            self.db.put_file_id(key, st.st_size, st.st_mtime, msg.video.file_id)
+        return status
+
     # ------------------------------------------------------------ фото и альбом превью
     # file_id фото кэшируем отдельно от документов (ключ «photo:<путь>»): file_id документа для sendPhoto не годится.
 

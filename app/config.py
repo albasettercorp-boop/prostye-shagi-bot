@@ -475,6 +475,9 @@ class Product:
     lead_magnet: FileSpec | None
     paid: FileSpec
     texts: dict[str, str]
+    # Видео-урок перед лид-магнитом: на /start приходит ролик с кнопкой texts.btn_get («Досмотрел»),
+    # по нажатию — лид-магнит (как после «Получить файл»). Нет файла видео — обычный текст с той же кнопкой.
+    video: FileSpec | None = None
     paid_extra: list[FileSpec] = field(default_factory=list)  # доп. файлы после основного (форматы, бонусы)
     types: list[ProductType] = field(default_factory=list)    # кнопки «мой тип» (texts.type_<key>)
     preview_album: PreviewAlbum | None = None                 # альбом превью перед экраном оплаты
@@ -766,6 +769,15 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
             if fu.by_quiz and not quiz and not fu.text.strip():
                 raise ConfigError(f"{where}.followups[{i}]: by_quiz без quiz у продукта — нужен обычный text")
 
+        video = _file(raw.get("video"), f"{where}.video", root)
+        if video:
+            if video.path.suffix.lower() != ".mp4":
+                raise ConfigError(f"{where}.video: видео — только .mp4, сейчас: {video.path.name!r}")
+            if not texts.get("btn_get"):
+                raise ConfigError(f"{where}.video: нужна texts.btn_get — кнопка под роликом («Досмотрел»)")
+            if visible_len(video.caption) > 1024:
+                raise ConfigError(f"{where}.video.caption: подпись длиннее 1024 знаков")
+
         title = str(raw["title"])
         products[key] = Product(
             key=key,
@@ -776,6 +788,7 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
                 str(raw.get("rk_description") or title), f"{where}.rk_description"
             ),
             lead_magnet=_file(raw.get("lead_magnet"), f"{where}.lead_magnet", root),
+            video=video,
             paid=paid,
             paid_extra=paid_extra,
             care_start=care_start or None,
@@ -1073,7 +1086,7 @@ def _parse_album(raw: Any, where: str, root: Path) -> PreviewAlbum | None:
 def missing_files(catalog: Catalog) -> list[str]:
     out = []
     for p in catalog.products.values():
-        specs = [("лид-магнит", p.lead_magnet), ("платный файл", p.paid)]
+        specs = [("лид-магнит", p.lead_magnet), ("платный файл", p.paid), ("видео-урок", p.video)]
         specs += [("доп. платный файл", x) for x in p.paid_extra]
         if p.preview_album:
             specs += [("фото альбома превью", x) for x in p.preview_album.photos]

@@ -80,6 +80,9 @@ class Messenger(Protocol):
 
     async def send_album(self, tg_id: int, specs: list[FileSpec], caption: str = "") -> str: ...
 
+    async def send_video(self, tg_id: int, spec: FileSpec, caption: str = "",
+                         keyboard: Keyboard | None = None) -> str: ...
+
     # самотест: вопрос меняется в том же сообщении
     async def send_text_id(self, tg_id: int, text: str, keyboard: Keyboard | None = None) -> tuple[str, int | None]: ...
 
@@ -540,6 +543,20 @@ class Funnel:
         # Кнопка перед файлом: везде в режиме click, а у продукта с texts.btn_get — и в режиме notice
         # (слоги: «боль + [Забрать ходилку]» → файл). Подпись кнопки продукта важнее общей.
         btn_get = self.ptext(product, "btn_get")
+        if product.video and not (lead and lead["magnet_sent"]):
+            # Видео-урок: ролик с подписью (welcome) и кнопкой «Досмотрел» → лид-магнит.
+            kb = [[Button(btn_get, callback=f"get:{key}")]]
+            caption = product.video.caption or self.ptext(product, "welcome").rstrip()
+            if product.video.exists:
+                res = await self.m.send_video(tg_id, product.video, caption, kb)
+                if res != ERROR:
+                    self._send_result(tg_id, res)
+                    return
+                log.error("Видео-урок %s не ушло — отправляю текст с кнопкой", product.video.path)
+            else:
+                log.warning("Нет файла видео-урока: %s", product.video.path)
+            await self.m.send_text(tg_id, self.ptext(product, "welcome").rstrip() or caption, kb)
+            return
         if (self.s.consent_mode == "click" or btn_get) and not (lead and lead["magnet_sent"]):
             text = self.ptext(product, "welcome").rstrip()
             if self.s.consent_mode == "click":

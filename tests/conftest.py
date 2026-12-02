@@ -170,6 +170,12 @@ class FakeMessenger:
         self.sent.append({"to": tg_id, "type": "photo", "file": spec.filename, "text": caption, "kb": keyboard or []})
         return OK
 
+    async def send_video(self, tg_id, spec, caption="", keyboard=None):
+        if tg_id in self.blocked:
+            return BLOCKED
+        self.sent.append({"to": tg_id, "type": "video", "file": spec.filename, "text": caption, "kb": keyboard or []})
+        return OK
+
     async def send_album(self, tg_id, specs, caption=""):
         if tg_id in self.blocked:
             return BLOCKED

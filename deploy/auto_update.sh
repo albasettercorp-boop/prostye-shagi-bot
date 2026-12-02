@@ -2,7 +2,7 @@
 # Автообновление бота «Простые шаги»: раз в 3 минуты (таймер razdatchik-update.timer) проверяет ветку main
 # на GitHub; если там новая версия — ставит её, перезапускает бота и проверяет полный старт.
 # Не поднялся — возвращает прошлую версию. Об итоге пишет админам в Telegram.
-# .env, data/ и платные файлы (files/*/paid_*) не трогает.
+# .env, data/, платные файлы (files/*/paid_*) и видео-уроки (files/*/*.mp4) не трогает.
 set -uo pipefail
 source /opt/razdatchik_bot/deploy/lib.sh
 REPO=albasettercorp-boop/prostye-shagi-bot
@@ -23,7 +23,7 @@ if ! curl -fsSL -m 180 "https://codeload.github.com/$REPO/tar.gz/$SHA" | tar -xz
   log "Не удалось скачать $S — попробую в следующий раз"; exit 0
 fi
 
-tar -C "$APP" -czf "$STATE/prev.tgz" --exclude=./.venv --exclude=./data --exclude=./.env --exclude='./files/*/paid_*' . 2>/dev/null
+tar -C "$APP" -czf "$STATE/prev.tgz" --exclude=./.venv --exclude=./data --exclude=./.env --exclude='./files/*/paid_*' --exclude='./files/*/*.mp4' . 2>/dev/null
 REQ_OLD=$(sha256sum "$APP/requirements.txt" 2>/dev/null | cut -c1-64)
 rsync -a --exclude '.env' --exclude '.venv/' --exclude 'data/' --exclude '__pycache__/' \
       --exclude '.pytest_cache/' --exclude 'status.md' "$TMP/" "$APP/"
