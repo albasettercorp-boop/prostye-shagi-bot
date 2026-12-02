@@ -375,6 +375,7 @@ class Quiz:
     low_max: int | None = None
     low_type: str | None = None
     stack_head: str = ""
+    stack_bullet: str = "•"     # значок перед пунктом offer_stack (например «✅»)
     stack: list[QuizStackItem] = field(default_factory=list)
 
     @property
@@ -1065,7 +1066,8 @@ def _parse_quiz(raw: Any, where: str, types: list[ProductType], texts: dict[str,
         stack.append(QuizStackItem(text=str(it["text"]).strip(), skip_if=str(it.get("skip_if") or "").strip()))
     return Quiz(intro=intro, answers=answers, blocks=blocks, questions=questions, texts=qtexts,
                 hint=str(raw.get("hint") or "").strip(), low_max=low_max, low_type=low_type,
-                stack_head=str(stack_raw.get("head") or "").strip(), stack=stack)
+                stack_head=str(stack_raw.get("head") or "").strip(), stack=stack,
+                stack_bullet=str(stack_raw.get("bullet") or "•").strip() or "•")
 
 
 def _parse_album(raw: Any, where: str, root: Path) -> PreviewAlbum | None:

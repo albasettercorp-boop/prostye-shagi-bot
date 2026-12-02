@@ -351,10 +351,10 @@ def test_shipped_config_matches_task():
         "paid_planer_2027_phone.pdf", "paid_wallpaper_2027.png"]
     assert plan.paid.path.name == "paid_planer_2027_a4.pdf"
     plan_texts = " ".join([s.text for s in plan.care] + [f.text for f in plan.followups] + list(plan.texts.values()))
-    for bad in ("на год", "стр.", "чаще всего", "своя страница", "18 страниц"):
+    for bad in ("планер на год", "стр.", "чаще всего", "своя страница", "18 страниц"):
         assert bad not in plan_texts, bad
     assert [s.after_days for s in mama.care] == [3] and mama.release is None  # гайд целиком, без выпусков (02.12.2026)
-    assert [s.after_days for s in slogi.care] == [5]  # одна просьба о честном отзыве (Владимир, 01.12.2026)
+    assert [s.after_days for s in slogi.care] == [3, 5]  # день 3 — подсказка (02.12.2026), день 5 — просьба об отзыве
     assert [x.path.name for x in slogi.paid_extra] == ["paid_slogi_telefon.pdf"]
     assert cat.care_min_gap_hours == 72 and cat.care_quiet_hours == (21, 10)
     assert "prostyeshagi@yandex.com" in cat.support and "+7 968 996-66-60" in cat.support

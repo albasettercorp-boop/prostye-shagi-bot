@@ -712,7 +712,7 @@ class Funnel:
     async def show_pay_screen(self, tg_id: int, key: str, via: str = "buy") -> None:
         """Экран оплаты. via=buy — кнопка «Полная версия» под самотестом, via=look — «Посмотреть, что внутри».
         Если у продукта есть альбом превью, сначала он (один раз на человека), потом текст pay_screen
-        с кнопками «Оплатить» и «Вопросы и возврат» (если есть texts.faq)."""
+        с кнопками «Оплатить» и «Вопросы» (если есть texts.faq)."""
         product = self.catalog.get(key)
         if not product:
             return
@@ -725,7 +725,7 @@ class Funnel:
             return
         self.db.log_event(tg_id, key, "pay_screen", self.now())
         if product.texts.get("faq"):
-            kb.append([Button(self.common("btn_faq") or "Вопросы и возврат", callback=f"faq:{key}")])
+            kb.append([Button(self.common("btn_faq") or "Вопросы", callback=f"faq:{key}")])
         text = self.ptext(product, "pay_screen") or self.common(
             "pay_screen", title=product.title, price=rub(product.price))
         res = await self.m.send_text(tg_id, text, kb)
@@ -756,7 +756,7 @@ class Funnel:
             return res
 
     async def show_faq(self, tg_id: int, key: str) -> None:
-        """«Вопросы и возврат» на экране оплаты → texts.faq с одной кнопкой оплаты."""
+        """«Вопросы» на экране оплаты → texts.faq с одной кнопкой оплаты."""
         product = self.catalog.get(key)
         if not product:
             return
@@ -1323,7 +1323,7 @@ class Funnel:
         parts = [offer]
         if items:
             head = self._fmt(q.stack_head, base)
-            parts.append((head + "\n" if head else "") + "\n".join(f"• {x}" for x in items))
+            parts.append((head + "\n" if head else "") + "\n".join(f"{q.stack_bullet} {x}" for x in items))
         buy = self.ptext(product, "type_buy").strip()
         if buy:
             parts.append(buy)
@@ -1843,7 +1843,7 @@ class Funnel:
                                                                      for t in p.types))
             if p.preview_album or p.texts.get("faq"):
                 lines.append(f"  Смотрели альбом: {people('preview_album')}; экран оплаты: {people('pay_screen')}; "
-                             f"«Вопросы и возврат»: {people('faq')} (людей)")
+                             f"«Вопросы»: {people('faq')} (людей)")
             if p.quiz:
                 started = cnt("SELECT COUNT(*) FROM quiz WHERE product_key=?", (key,))
                 done = cnt("SELECT COUNT(*) FROM quiz WHERE product_key=? AND finished_at IS NOT NULL", (key,))
