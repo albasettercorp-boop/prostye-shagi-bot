@@ -27,6 +27,11 @@ KEY = "plan2027"
 PRICE = rub(990)
 LEAD = "Анти-слив 2027 — бесплатный самотест.pdf"
 PDF_CAPTION = "Сохрани себе: все 4 типа и страница «Сделай сейчас — 2 минуты»"
+INTRO = ("«Думаете, мы будем этим пользоваться?» — самый залайканный комментарий под роликами про планеры.\n\n"
+         "Если это про тебя — хорошо. Этот планер сделан для тех, кто бросает.\n\n"
+         "Сначала узнай, где именно ты сливаешься: 12 вопросов кнопками. В конце — твой тип срыва и что сделать уже сегодня 👇")
+OFFER_HEAD = "Свой тип ты знаешь. Планер берёт его и доводит тебя до конца — даже если сорвёшься:"
+BUY_END = "A4, телефон и обои в одной покупке 👇"
 TYPES = ["razgon", "tuman", "steklo", "tishina"]
 NAMES = {"razgon": "Разгон", "tuman": "Туман", "steklo": "Стекло", "tishina": "Тишина"}
 # Номер вопроса (с 0) по блокам — как в PDF: А = 1, 5, 9; Б = 2, 6, 10; В = 3, 7, 11; Г = 4, 8, 12
@@ -180,15 +185,14 @@ async def test_full_pass_three_messages(fn, messenger, db):
     await fn.start(U, "user", "Аня", KEY)
     [welcome] = messenger.to(U)
     assert welcome["text"] == (
-        "Самотест «Почему я сливаюсь»: 12 вопросов, 2 минуты, отвечаешь кнопками. В конце — твой тип срыва и что "
-        "сделать уже сегодня 👇\n\nНажимая «Начать тест», ты соглашаешься с "
+        INTRO + "\n\nНажимая «Начать тест», ты соглашаешься с "
         '<a href="https://pay.example.ru/privacy.html">политикой обработки персональных данных</a>.')
     assert labels(welcome) == [["Начать тест"]] and cbs(welcome) == ["qs:plan2027"]   # одна кнопка, без PDF
     assert db.q("SELECT 1 FROM scheduled") == [] and not db.has_event(U, KEY, "consent")   # до согласия — ничего
 
     await fn.quiz_start(U, KEY, welcome["id"])
     q = messenger.to(U)[-1]
-    assert q["id"] != welcome["id"] and welcome["text"].startswith("Самотест")        # приветствие с согласием остаётся
+    assert q["id"] != welcome["id"] and welcome["text"].startswith("«Думаете")        # приветствие с согласием остаётся
     assert q["text"] == ("<b>Вопрос 1 из 12</b>\n\nМой список целей на Новый год обычно длиннее 5 пунктов.\n\n"
                          "<i>Отвечай про прошлые попытки, а не про то, как хотелось бы.</i>")
     assert labels(q) == [["Нет", "Иногда", "Да"]]                                        # без «Назад»
@@ -214,8 +218,8 @@ async def test_full_pass_three_messages(fn, messenger, db):
                             + fn.ptext(plan, "type_tuman_diag").strip())
     assert "✍️ Сделай сегодня" in diag["text"] and "В планере" not in diag["text"] and "990" not in diag["text"]
     assert pdf["file"] == LEAD and pdf["caption"] == PDF_CAPTION and pdf["kb"] == []
-    assert sale["text"].startswith("В планере для тебя — <b>6 готовых «если… то…»</b>")
-    assert sale["text"].endswith(f"«Анти-слив планер 2027» — {PRICE}, одна оплата 👇")
+    assert sale["text"].startswith(OFFER_HEAD + "\n\n✅ <b>План под твой тип</b> — 6 готовых «если… то…»")
+    assert sale["text"].endswith(BUY_END) and f"<b>{PRICE}, одна оплата.</b>" in sale["text"]
     assert labels(sale) == [["Посмотреть, что внутри"], [f"Оплатить — {PRICE}"]]
     assert cbs(sale) == ["look:plan2027"] and sale["kb"][1][0].url.startswith("https://pay.example.ru/pay/s.plan2027.")
     row = db.get_quiz(U, KEY)
@@ -228,10 +232,13 @@ async def test_full_pass_three_messages(fn, messenger, db):
 
 
 @pytest.mark.parametrize("scores,type_key,stack", [
-    ((6, 1, 0, 0), "razgon", ["План первых 14 дней", "«Вернись за 1 день»", "План Б на 10 ситуаций", "🔔"]),
-    ((1, 6, 0, 0), "tuman", ["«Вернись за 1 день»", "План Б на 10 ситуаций", "🔔"]),
-    ((0, 1, 6, 0), "steklo", ["План первых 14 дней", "🔔"]),
-    ((0, 0, 1, 6), "tishina", ["План первых 14 дней", "«Вернись за 1 день»", "План Б на 10 ситуаций"]),
+    ((6, 1, 0, 0), "razgon", ["План первых 14 дней", "3 заполненных примера", "«Вернись за 1 день»", "План Б на 10 ситуаций", "🔔"]),
+    ((1, 6, 0, 0), "tuman", ["Одна цель", "План первых 14 дней", "3 заполненных примера", "«Вернись за 1 день»",
+                             "План Б на 10 ситуаций", "🔔"]),
+    ((0, 1, 6, 0), "steklo", ["Одна цель", "План первых 14 дней", "3 заполненных примера", "«Вернись за 1 день»",
+                              "План Б на 10 ситуаций", "🔔"]),
+    ((0, 0, 1, 6), "tishina", ["Одна цель", "План первых 14 дней", "3 заполненных примера", "«Вернись за 1 день»",
+                               "План Б на 10 ситуаций"]),
 ])
 async def test_sale_message_per_type(fn, messenger, db, scores, type_key, stack):
     """Продажа — абзац «В планере для тебя…» типа и короткий список; то, что абзац уже назвал, не повторяется."""
@@ -240,11 +247,12 @@ async def test_sale_message_per_type(fn, messenger, db, scores, type_key, stack)
     diag, pdf, sale = messenger.to(U)[-3:]
     plan = fn.catalog.get(KEY)
     assert diag["text"].startswith(f"<b>Твой тип — «{NAMES[type_key]}»</b>\n")
-    assert sale["text"].startswith(fn.ptext(plan, f"type_{type_key}_offer").strip() + "\n\nЕщё внутри:\n• ")
-    items = [visible(x) for x in re.findall(r"^• (.*)$", sale["text"], re.M)]
+    offer = fn.ptext(plan, f"type_{type_key}_offer").strip()
+    assert sale["text"].startswith(offer + "\n\n✅ ")
+    items = [visible(x) for x in re.findall(r"^✅ (.*)$", sale["text"][len(offer):], re.M)]
     assert [next(s for s in stack if it.startswith(s)) for it in items] == stack and len(items) == len(stack)
     assert visible(sale["text"]).count("Вернись за 1 день") == 1 and visible(sale["text"]).count("дни риска") == 1
-    assert sale["text"].endswith(f"«Анти-слив планер 2027» — {PRICE}, одна оплата 👇")
+    assert sale["text"].endswith(BUY_END)
 
 
 def test_type_text_split_keeps_same_words(cat, make):
@@ -254,9 +262,9 @@ def test_type_text_split_keeps_same_words(cat, make):
     for k in TYPES:
         whole = fn.type_text(plan, k)
         assert whole == "\n\n".join([fn.ptext(plan, f"type_{k}_diag").strip(), fn.ptext(plan, f"type_{k}_offer").strip(),
-                                     f"«Анти-слив планер 2027» — {PRICE}, одна оплата 👇"])
+                                     fn.ptext(plan, "type_buy").strip()])
         assert "✍️" in fn.ptext(plan, f"type_{k}_diag") and "В планере для тебя" not in fn.ptext(plan, f"type_{k}_diag")
-        assert fn.ptext(plan, f"type_{k}_offer").startswith("В планере для тебя — ")
+        assert fn.ptext(plan, f"type_{k}_offer").startswith(OFFER_HEAD)
         assert f"type_{k}" not in plan.texts
 
 
@@ -343,7 +351,7 @@ async def test_tie_choice_then_three_messages(fn, messenger, db, cat, scores, ti
     assert diag["text"].startswith(f"<b>Твой тип — «{NAMES[pick]}»</b>\n{line}\n")
     note = f"У тебя два типа: «{NAMES[pick]}» и «{NAMES[tied[0]]}» — сделай оба действия."
     assert (note in diag["text"]) == (len(tied) == 2)                   # два вровень — «сделай оба действия», как в PDF
-    assert pdf["caption"] == PDF_CAPTION and sale["text"].startswith("В планере для тебя")
+    assert pdf["caption"] == PDF_CAPTION and sale["text"].startswith(OFFER_HEAD)
     assert db.get_quiz(U, KEY)["result"] == pick
     assert await fn.quiz_pick(U, KEY, tied[0], q["id"]) == STALE         # второй выбор — старая кнопка
     assert len(messenger.to(U)) == 4
@@ -431,7 +439,7 @@ async def test_followup_not_started(fn, messenger, db):
     messenger.clear()
     await tick(fn, 30)
     [msg] = messenger.to(U)
-    assert msg["text"] == ("Тест займёт 2 минуты: 12 вопросов, отвечаешь кнопками. В конце — твой тип срыва и "
+    assert msg["text"] == ("Тест — 12 вопросов, отвечаешь кнопками. В конце — твой тип срыва и "
                            "что сделать уже сегодня 👇")
     assert labels(msg) == [["Начать тест"], ["Не напоминать"]] and cbs(msg) == ["qs:plan2027", "stop:plan2027"]
     await fn.quiz_start(U, KEY, msg["id"])
@@ -466,9 +474,9 @@ async def test_followup_done(fn, messenger, db):
     await tick(fn, 30)
     [msg] = messenger.to(U)
     assert msg["text"].startswith("Свой тип ты уже знаешь — это место, где план обычно ломается.\n\n"
-                                  "А полный планер — про то, что делать дальше: план первых 14 дней")
-    assert "🔔 И бот сам напишет тебе пару строк в дни риска: 13, 17, 19 и 24 января." in msg["text"]
-    assert msg["text"].endswith(f"«Анти-слив планер 2027» — {PRICE}, одна оплата.")
+                                  "Без плана на этот день всё повторится")
+    assert "✅ 🔔 бот напишет сам: 13, 17, 19 и 24 января" in msg["text"]
+    assert msg["text"].endswith(f"«Анти-слив планер 2027» — {PRICE}, одна оплата 👇")
     assert labels(msg) == [["Посмотреть, что внутри"], [f"Оплатить — {PRICE}"], ["Не напоминать"]]
     assert not any(c.startswith(("type:", "qt:", "qs:")) for c in cbs(msg))   # тип известен — кнопок типов нет
     assert db.has_event(U, KEY, "followup_0")
@@ -505,7 +513,7 @@ async def test_notice_mode_followups_from_start(settings, cat, db, messenger):
     assert len(db.q("SELECT 1 FROM scheduled WHERE tg_id=?", (U,))) == 5
     messenger.clear()
     await tick(fn, 30)
-    assert messenger.to(U)[0]["text"].startswith("Тест займёт 2 минуты")
+    assert messenger.to(U)[0]["text"].startswith("Тест — 12 вопросов")
 
 
 # ---------------------------------------------------------------- возврат, сбои, конец продаж
@@ -570,7 +578,7 @@ async def test_missing_pdf_still_diag_and_sale(fn, messenger, db, cat):
     await begin(fn)
     await answer(fn, db, answers_for(3, 5, 2, 1))
     assert [m["type"] for m in messenger.to(U)[-2:]] == ["text", "text"]
-    assert messenger.to(U)[-1]["text"].startswith("В планере для тебя")
+    assert messenger.to(U)[-1]["text"].startswith(OFFER_HEAD)
 
 
 # ---------------------------------------------------------------- продукт без quiz и три продукта в одном боте
@@ -580,7 +588,7 @@ async def test_product_without_quiz_works_as_before(fn, messenger, db, cat):
     cat.get(KEY).quiz = None
     await fn.start(U, "user", "Аня", KEY)
     [w] = messenger.to(U)
-    assert w["text"].startswith("Держи бесплатный самотест «Почему я сливаюсь» — 12 вопросов, 3 минуты 👇")
+    assert w["text"].startswith("Держи бесплатный самотест «Почему я сливаюсь» — 12 вопросов 👇")
     assert labels(w) == [["Получить файл"]] and cbs(w) == ["get:plan2027"]
     await fn.consent_given(U, KEY)
     f1 = messenger.to(U)[-1]
@@ -625,8 +633,8 @@ async def test_inactive_slogi_coming_soon(fn, messenger, db):
 
 
 @pytest.mark.parametrize("word,expect", [
-    ("АНТИСЛИВ", ("Самотест «Почему я сливаюсь»", "qs:plan2027")), ("антислив", ("Самотест «Почему я сливаюсь»", "qs:plan2027")),
-    ("Анти-слив!", ("Самотест «Почему я сливаюсь»", "qs:plan2027")),
+    ("АНТИСЛИВ", ("«Думаете, мы будем этим пользоваться?»", "qs:plan2027")), ("антислив", ("«Думаете, мы будем этим пользоваться?»", "qs:plan2027")),
+    ("Анти-слив!", ("«Думаете, мы будем этим пользоваться?»", "qs:plan2027")),
     ("СТАРТ", ("Бесплатный урок", "get:mama")), ("старт", ("Бесплатный урок", "get:mama")),
 ])
 async def test_code_words_open_own_funnel(fn, messenger, word, expect):
@@ -654,7 +662,7 @@ async def test_planner_quiz_does_not_disturb_course(fn, messenger, db):
     pay(db, key="mama")                                           # купил курс — тест планера продолжается
     await answer(fn, db, vals, start=4)
     assert db.get_quiz(U, KEY)["result"] == "tuman"
-    assert messenger.to(U)[-1]["text"].startswith("В планере для тебя")
+    assert messenger.to(U)[-1]["text"].startswith(OFFER_HEAD)
     messenger.clear()
     await tick(fn, 24 * 60)
     assert [m["text"][:20] for m in messenger.to(U)] == [visible(fn.followup_text(

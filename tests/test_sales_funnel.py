@@ -102,7 +102,7 @@ async def test_type_button_sends_type_message(make, messenger, db, key, button):
     [msg] = messenger.to(U)
     assert msg["text"] == f.type_text(f.catalog.get("plan2027"), key)
     assert msg["text"].startswith(f"<b>«{button}»")
-    assert msg["text"].rstrip().endswith(f"«Анти-слив планер 2027» — {PRICE}, одна оплата 👇")
+    assert msg["text"].rstrip().endswith("A4, телефон и обои в одной покупке 👇") and f"<b>{PRICE}, одна оплата.</b>" in msg["text"]
     r = rows(msg)
     assert [len(x) for x in r] == [1, 1]
     assert r[0][0][0] == f"Оплатить — {PRICE}" and r[0][0][1].startswith("https://pay.example.ru/pay/s.plan2027.")
@@ -116,7 +116,7 @@ async def test_type_button_sends_type_message(make, messenger, db, key, button):
 async def test_tishina_uses_care_when(make, messenger):
     f = make(dt(2026, 11, 29, 14))
     await f.show_type(U, "plan2027", "tishina")
-    assert "бот сам напишет тебе в дни риска: 13, 17, 19 и 24 января." in messenger.to(U)[-1]["text"]
+    assert "Бот сам напишет тебе в дни риска</b>: 13, 17, 19 и 24 января — не забудешь про цель" in messenger.to(U)[-1]["text"]
 
 
 @pytest.mark.parametrize("typed,key", [
@@ -179,7 +179,7 @@ async def test_album_once_then_pay_screen(make, messenger, db):
     assert screen["type"] == "text" and screen["text"].startswith("<b>Анти-слив планер 2027</b>")
     r = rows(screen)
     assert r[0][0][0] == f"Оплатить — {PRICE}" and r[0][0][1].startswith("https://pay.example.ru/pay/")
-    assert r[1][0] == ("Вопросы и возврат", None, "faq:plan2027") and len(r) == 2
+    assert r[1][0] == ("Вопросы", None, "faq:plan2027") and len(r) == 2
     # второй раз — сразу экран оплаты, и из «Посмотреть, что внутри» тоже
     for via in ("buy", "look"):
         messenger.clear()
@@ -231,10 +231,9 @@ async def test_faq_with_single_pay_button(make, messenger, db):
     r = rows(msg)
     assert len(r) == 1 and len(r[0]) == 1 and r[0][0][0] == f"Оплатить — {PRICE}" and r[0][0][1]
     t = visible(msg["text"])
-    for must in ("prostyeshagi@yandex.com", "30 дней после старта", "11 января или день покупки, если позже",
-                 "Пропусков не было? Тогда хватит заполненного плана 14 дней", f"Вернём {PRICE} в течение 10 дней",
-                 "без всяких условий", "Картой через Robokassa"):
+    for must in ("Сколько сил нужно?", "рассчитан на срывы", "Картой через Robokassa"):
         assert must in t, must
+    assert "вернём" not in t.lower() and "возврат" not in t.lower()     # возврат не обещаем (Владимир, 02.12.2026)
     assert db.has_event(U, "plan2027", "faq")
 
 
@@ -249,7 +248,7 @@ async def test_followup_24h_is_photo_with_caption(make, messenger):
     await tick(f, 23 * 60 + 30)
     [msg] = messenger.to(U)
     assert msg["type"] == "photo" and msg["file"] == "m5_relapse.png"
-    assert msg["text"].startswith("Самое опасное в целях — не старт, а день после пропуска.")
+    assert msg["text"].startswith("«Об этом я подумаю завтра…» — так пишут под роликами про цели.")
     assert utf16_len(visible(msg["text"])) <= TG_MAX_CAPTION
     assert labels(msg) == [[f"Оплатить — {PRICE}"], ["Посмотреть, что внутри"], ["Не напоминать"]]
     assert cbs(msg) == ["look:plan2027", "stop:plan2027"]
@@ -263,7 +262,7 @@ async def test_followup_photo_missing_falls_back_to_text(make, messenger, cat):
     messenger.clear()
     await tick(f, 23 * 60 + 30)
     [msg] = messenger.to(U)
-    assert msg["type"] == "text" and msg["text"].startswith("Самое опасное в целях")
+    assert msg["type"] == "text" and msg["text"].startswith("«Об этом я подумаю завтра…»")
 
 
 async def test_followups_2_to_5_have_pay_and_look(make, messenger):
@@ -301,9 +300,9 @@ async def test_care_when_before_and_after_start(make, messenger, ts, expected):
     plan = f.catalog.get("plan2027")
     assert f.care_when(plan) == expected
     await f.show_pay_screen(U, "plan2027")
-    assert f"🔔 Бот сам напишет тебе в дни риска: {expected}." in messenger.to(U)[-1]["text"]
+    assert f"🔔 Бот пишет в дни риска: {expected}\n" in messenger.to(U)[-1]["text"]
     await f.show_type(U, "plan2027", "tishina")
-    assert f"бот сам напишет тебе в дни риска: {expected}." in messenger.to(U)[-1]["text"]
+    assert f"Бот сам напишет тебе в дни риска</b>: {expected} — не забудешь" in messenger.to(U)[-1]["text"]
     assert f"бот напишет тебе сам: {expected}." in f.followup_text(plan, plan.followups[3])
 
 
@@ -372,18 +371,16 @@ def test_welcome_thanks_and_common_texts(cat):
     w = plan.texts["welcome"]
     assert "самотест «Почему я сливаюсь»" in w
     assert "Открой в «Файлах» на iPhone или в Adobe/Xodo на Android" in w
-    assert plan.texts["thanks"] == ("Спасибо! Ниже твой планер: A4 для печати и планшета, версия для телефона "
-                                    "и обои. Потеряешь — /files.")
+    assert plan.texts["thanks"].startswith("Готово, планер твой 🎉\nНачни с одного: найди страницу своего типа")
+    assert "/files" in plan.texts["thanks"]
     assert "thanks_bundle" not in plan.texts
     assert "/start" not in cat.common["reminders_stopped"]
     assert "/files" in cat.common["start_no_link"]
     assert "/start — начать" not in cat.common["help"]
     screen = visible(plan.texts["pay_screen"])
-    assert "Оплата картой через Robokassa" in screen
-    for t in [plan.texts[k] for k in ("pay_screen", "faq")] + [fu.text for fu in plan.followups[2:]]:
-        if "вернём" in t.lower():
-            assert "Пропусков не было? Тогда хватит заполненного плана 14 дней" in t
-            assert "30 дней после старта" in t
+    assert "одна оплата" in screen and "без подписки" in screen
+    for t in [plan.texts[k] for k in ("pay_screen", "faq")] + [fu.text for fu in plan.followups]:
+        assert "вернём" not in t.lower(), t[:60]          # возврат не обещаем (Владимир, 02.12.2026)
 
 
 async def test_stats_show_types_album_faq(make, messenger):
@@ -395,7 +392,7 @@ async def test_stats_show_types_album_faq(make, messenger):
     await f.show_faq(U, "plan2027")
     s = f.stats_text()
     assert "Нажали «мой тип» (людей): Разгон — 0, Туман — 1, Стекло — 0, Тишина — 0" in s
-    assert "Смотрели альбом: 1; экран оплаты: 1; «Вопросы и возврат»: 1 (людей)" in s
+    assert "Смотрели альбом: 1; экран оплаты: 1; «Вопросы»: 1 (людей)" in s
 
 
 # ---------------------------------------------------------------- проверки конфига

@@ -7,7 +7,7 @@ Robokassa — локальный aiohttp-сервер бота (TestServer); п�
 
 Большой тест test_e2e_plan2027_feed: самотест «Почему я сливаюсь» кнопками в боте (вопросы в одном сообщении,
 диагноз → PDF → продажа, ничья, «везде ≤ 2», ответ словом, дожим по состоянию теста, брошенный тест), воронка продаж
-(альбом, «Вопросы и возврат», фото-дожим, {care_when}), оплата, выдача, три продукта в одном боте и таблица проверок.
+(альбом, «Вопросы», фото-дожим, {care_when}), оплата, выдача, три продукта в одном боте и таблица проверок.
 Сохранить ленту владельца (от /start до оплаты) и полную ленту с таблицей:
     E2E_LENTA=/tmp/e2e_lenta.md E2E_FEED=/tmp/e2e_feed.md .venv/bin/python -m pytest -q tests/test_e2e_plan2027.py
 Ниже — отдельные регрессионные тесты на найденные и исправленные баги.
@@ -889,9 +889,9 @@ async def test_e2e_plan2027_feed(plan_root, monkeypatch):
            and album["caption"].startswith("Так выглядит планер изнутри 👆") and album["parse_mode"] == "HTML",
            " → ".join(album.get("files", [])))
         ck("Экран оплаты (K3)", "Потом экран оплаты (текст 3.1) с кнопками «Оплатить — 990 ₽» (ссылка) и "
-           "«Вопросы и возврат»", screen.get("type") == "text"
+           "«Вопросы»", screen.get("type") == "text"
            and screen["text"].startswith("<b>Анти-слив планер 2027</b> — план не на идеальные дни")
-           and kb_shape(screen) == pay_kb + [[("Вопросы и возврат", False, "faq:plan2027")]]
+           and kb_shape(screen) == pay_kb + [[("Вопросы", False, "faq:plan2027")]]
            and pay_url(screen).startswith(f"{BASE}/pay/s.plan2027.{A}.0."))
         st = visible(screen.get("text", ""))
         ck("Экран оплаты (K3)", "На экране: «Оплата картой через Robokassa», без СБП; {care_when} 29.11 — «13, 17, 19 "
@@ -915,9 +915,9 @@ async def test_e2e_plan2027_feed(plan_root, monkeypatch):
            [r["type"] for r in got] == ["album", "text"] and got[0]["cached"] == [True] * 4)
 
         # ================================================================ 5. FAQ
-        feed.h("5. «Вопросы и возврат» → FAQ", lenta="4б. «Вопросы и возврат» → FAQ")
+        feed.h("5. «Вопросы» → FAQ", lenta="4б. «Вопросы» → FAQ")
         w1.clock.advance(minutes=1)
-        feed.act(w1.clock(), "Аня", "нажимает «Вопросы и возврат» на экране оплаты")
+        feed.act(w1.clock(), "Аня", "нажимает «Вопросы» на экране оплаты")
         await w1.click(A, "faq:plan2027")
         got = w1.new()
         feed.bot(got)
@@ -986,7 +986,7 @@ async def test_e2e_plan2027_feed(plan_root, monkeypatch):
         for uid, data in ((A, "qs:plan2027"), (NS, "q:plan2027:0:1"), (A, "type:plan2027:tuman"), (A, "faq:plan2027")):
             await w1.click(uid, data)
             got += w1.new()
-        ck("Конец продаж", "Старые кнопки «Начать тест», ответа на вопрос, типа и «Вопросы и возврат» → то же "
+        ck("Конец продаж", "Старые кнопки «Начать тест», ответа на вопрос, типа и «Вопросы» → то же "
            "«закрылись», без теста, альбома и оплаты",
            [r["text"] for r in got] == [closed] * 4 and all(r["kb"] == [] for r in got)
            and w1.db.get_quiz(NS, "plan2027")["step"] == 0)
@@ -1082,8 +1082,8 @@ async def test_e2e_plan2027_feed(plan_root, monkeypatch):
         feed.note("Бот присылает альбом из 4 фото и экран оплаты — ровно как в разделе 4 (у Оли альбом первый раз).")
         url = pay_url(got[-1]) if got else ""
         ck("Экран оплаты", "«Посмотреть, что внутри» → альбом, затем экран оплаты с «Оплатить — 990 ₽» (ссылка на наш "
-           "сервер) и «Вопросы и возврат»", [r["type"] for r in got] == ["album", "text"]
-           and kb_shape(got[-1]) == pay_kb + [[("Вопросы и возврат", False, "faq:plan2027")]]
+           "сервер) и «Вопросы»", [r["type"] for r in got] == ["album", "text"]
+           and kb_shape(got[-1]) == pay_kb + [[("Вопросы", False, "faq:plan2027")]]
            and url.startswith(f"{BASE}/pay/s.plan2027.{B}.0."), url)
         ck("Экран оплаты", "На экране оплаты нет курса/пакета, кнопок ровно две",
            len(got[-1]["kb"]) == 2 and "курс" not in got[-1]["text"].lower())
@@ -1433,7 +1433,7 @@ async def test_e2e_plan2027_feed(plan_root, monkeypatch):
            and "Типы по итогам теста (людей): Разгон — 0, Туман — 1, Стекло — 0, Тишина — 0" in stats
            and "Конверсия «прошёл тест → оплатил»: 0 из 1 (0.0%)" in stats
            and "Нажали «мой тип» (людей): Разгон — 0, Туман — 0, Стекло — 0, Тишина — 0" in stats
-           and "Смотрели альбом: 0; экран оплаты: 0; «Вопросы и возврат»: 0 (людей)" in stats)
+           and "Смотрели альбом: 0; экран оплаты: 0; «Вопросы»: 0 (людей)" in stats)
         all_recs += w.session.log
     async with World(plan_root, dt(2026, 11, 29, 14)) as w:
         st, loc, _ = await w.open(pay_url(await w.to_sale(4005)))
