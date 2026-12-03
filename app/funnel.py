@@ -1232,13 +1232,14 @@ class Funnel:
 
     async def handle_text(self, tg_id: int, username: str | None, first_name: str | None, text: str | None) -> None:
         """Обычное сообщение (текст, стикер, фото…). Если человек сам написал кодовое слово
-        (СТАРТ, АНТИСЛИВ) — молча открываем продукт, как по ссылке. Писать слово бот нигде не предлагает.
+        (ГАЙД, СХЕМА, АНТИСЛИВ) — молча открываем продукт, как по ссылке. Писать слово бот нигде не предлагает.
         Остальное — show_entry(from_text=True): в режиме link короткое сообщение про ссылку
         не чаще раза в bot.reply_cooldown_minutes, в режиме menu — /help."""
-        p = self.catalog.by_code_word(text)
+        p, src = self.catalog.by_code_word_src(text)
         if p:
             self.db.log_event(tg_id, p.key, "code_word", self.now())
-            await self.start(tg_id, username, first_name, p.key)
+            # Метка сегмента слова (СХЕМА → g) идёт как хвост ссылки: ?start=mama-g
+            await self.start(tg_id, username, first_name, f"{p.key}-{src}" if src else p.key)
             return
         self.db.upsert_user(tg_id, username, first_name, self.now())  # пишет — значит, не заблокировал бота
         if await self._quiz_from_text(tg_id, text):
