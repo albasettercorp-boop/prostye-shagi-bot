@@ -612,14 +612,14 @@ async def test_course_by_link_has_no_quiz(fn, messenger, db):
     await fn.consent_given(U, "mama")
     f1 = messenger.to(U)[-1]
     assert f1["type"] == "file" and f1["file"] == "Промпты для мини-продукта — бесплатно.pdf"
-    assert labels(f1) == [[f"Забрать гайд за {rub(1299)}"]]
+    assert labels(f1) == [[f"Забрать гайд за {rub(1990)}"]]
     jobs = db.q("SELECT product_key, step FROM scheduled WHERE tg_id=? ORDER BY step", (U,))
     assert [(r["product_key"], r["step"]) for r in jobs] == [("mama", 0)]
     messenger.clear()
     await tick(fn, 1440)
     [d] = messenger.to(U)
     assert d["text"].startswith("Промпты попробовал?")
-    assert labels(d) == [[f"Оплатить — {rub(1299)}"], ["Не напоминать"]]
+    assert labels(d) == [[f"Оплатить — {rub(1990)}"], ["Не напоминать"]]
     assert not any(c.startswith(("type:", "q", "look:")) for c in cbs(d))
     assert db.get_quiz(U, "mama") is None and await fn.quiz_start(U, "mama") is None
 
