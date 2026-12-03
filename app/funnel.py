@@ -904,7 +904,8 @@ class Funnel:
                 await self.notify_admins(
                     f"Оплата{test}: {rub(order.amount)} — {kind_ru}: {items_ru}\n"
                     f"Заказ #{order.id}, пользователь {order.tg_id} ({uname}), {status}.")
-                if order.kind != "upsell":
+                # файла ещё нет («оплата получена, готовим») — «Гайд у тебя ✅» противоречило бы этому
+                if order.kind != "upsell" and not missing:
                     await self.maybe_upsell(order)
                 return True
             # «Нет связи» — только если в этой попытке не ушло ни одного сообщения. Если «Спасибо» ушло,

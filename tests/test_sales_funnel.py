@@ -104,9 +104,10 @@ async def test_type_button_sends_type_message(make, messenger, db, key, button):
     assert msg["text"].startswith(f"<b>«{button}»")
     assert msg["text"].rstrip().endswith("A4, телефон и обои в одной покупке 👇") and f"<b>{PRICE}, одна оплата.</b>" in msg["text"]
     r = rows(msg)
-    assert [len(x) for x in r] == [1, 1]
-    assert r[0][0][0] == f"Оплатить — {PRICE}" and r[0][0][1].startswith("https://pay.example.ru/pay/s.plan2027.")
-    assert r[1][0] == ("Посмотреть, что внутри", None, "look:plan2027")
+    assert [len(x) for x in r] == [1, 1, 1]
+    assert r[0][0][0] == f"Только планер 2027 — {PRICE}" and r[0][0][1].startswith("https://pay.example.ru/pay/s.plan2027.")
+    assert r[1][0][0] == "Планер + гайд «20 форматов» — 2 190 ₽ (вместо 2 980)"
+    assert r[2][0] == ("Посмотреть, что внутри", None, "look:plan2027")
     assert db.has_event(U, "plan2027", f"type_{key}")
     # это ответ на нажатие, а не дожим: расписание дожимов не изменилось, дожимов по-прежнему 5
     assert db.q("SELECT step, due_at, status FROM scheduled WHERE tg_id=? ORDER BY id", (U,)) == jobs_before
@@ -178,8 +179,9 @@ async def test_album_once_then_pay_screen(make, messenger, db):
     assert album["text"].startswith("Так выглядит планер изнутри 👆")
     assert screen["type"] == "text" and screen["text"].startswith("<b>Анти-слив планер 2027</b>")
     r = rows(screen)
-    assert r[0][0][0] == f"Оплатить — {PRICE}" and r[0][0][1].startswith("https://pay.example.ru/pay/")
-    assert r[1][0] == ("Вопросы", None, "faq:plan2027") and len(r) == 2
+    assert r[0][0][0] == f"Только планер 2027 — {PRICE}" and r[0][0][1].startswith("https://pay.example.ru/pay/")
+    assert r[1][0][0] == "Планер + гайд «20 форматов» — 2 190 ₽ (вместо 2 980)"
+    assert r[2][0] == ("Вопросы", None, "faq:plan2027") and len(r) == 3
     # второй раз — сразу экран оплаты, и из «Посмотреть, что внутри» тоже
     for via in ("buy", "look"):
         messenger.clear()
@@ -229,7 +231,7 @@ async def test_faq_with_single_pay_button(make, messenger, db):
     [msg] = messenger.to(U)
     assert msg["text"].startswith("<b>Частые вопросы перед покупкой</b>")
     r = rows(msg)
-    assert len(r) == 1 and len(r[0]) == 1 and r[0][0][0] == f"Оплатить — {PRICE}" and r[0][0][1]
+    assert len(r) == 2 and len(r[0]) == 1 and r[0][0][0] == f"Только планер 2027 — {PRICE}" and r[0][0][1]
     t = visible(msg["text"])
     for must in ("Сколько сил нужно?", "рассчитан на срывы", "Картой через Robokassa"):
         assert must in t, must
@@ -250,7 +252,7 @@ async def test_followup_24h_is_photo_with_caption(make, messenger):
     assert msg["type"] == "photo" and msg["file"] == "m5_relapse.png"
     assert msg["text"].startswith("«Об этом я подумаю завтра…» — так пишут под роликами про цели.")
     assert utf16_len(visible(msg["text"])) <= TG_MAX_CAPTION
-    assert labels(msg) == [[f"Оплатить — {PRICE}"], ["Посмотреть, что внутри"], ["Не напоминать"]]
+    assert labels(msg) == [[f"Только планер 2027 — {PRICE}"], ["Планер + гайд «20 форматов» — 2 190 ₽ (вместо 2 980)"], ["Посмотреть, что внутри"], ["Не напоминать"]]
     assert cbs(msg) == ["look:plan2027", "stop:plan2027"]
 
 
@@ -274,7 +276,7 @@ async def test_followups_2_to_5_have_pay_and_look(make, messenger):
     fu = messenger.to(U)
     assert len(fu) == 5
     for msg in fu[1:]:
-        assert labels(msg) == [[f"Оплатить — {PRICE}"], ["Посмотреть, что внутри"], ["Не напоминать"]]
+        assert labels(msg) == [[f"Только планер 2027 — {PRICE}"], ["Планер + гайд «20 форматов» — 2 190 ₽ (вместо 2 980)"], ["Посмотреть, что внутри"], ["Не напоминать"]]
 
 
 # ---------------------------------------------------------------- {care_when}
