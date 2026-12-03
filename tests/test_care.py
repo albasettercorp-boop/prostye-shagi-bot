@@ -309,6 +309,28 @@ async def test_other_text_link_mode_and_menu_mode(funnel, messenger):
     assert messenger.files_to(222) == [] and messenger.to(222)[-1]["text"].startswith("Помощь")
 
 
+async def test_extra_code_word_opens_product_with_segment_tag(funnel, messenger, db):
+    funnel.catalog.products["mama"].extra_code_words = {"СХЕМА": "g"}
+    funnel.catalog.products["mama"].code_word_src = "a"
+    await funnel.handle_text(U, None, None, "схема")
+    assert messenger.files_to(U) == ["Лид курс.pdf"]
+    await funnel.handle_text(222, None, None, "Старт")
+    tags = [r["event"] for r in db.q("SELECT event FROM events WHERE event LIKE 'src:%' ORDER BY id")]
+    assert tags == ["src:g", "src:a"]
+
+
+def test_extra_code_word_duplicate_and_bad_tag_rejected(tmp_path):
+    y = tmp_path / "p.yaml"
+    y.write_text(TEST_YAML.replace('code_word: "АНТИСЛИВ"', 'code_word: "АНТИСЛИВ"\n    extra_code_words: {старт: x}'),
+                 encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_catalog(y, tmp_path)
+    y.write_text(TEST_YAML.replace('code_word: "АНТИСЛИВ"', 'code_word: "АНТИСЛИВ"\n    extra_code_words: {ЦЕЛЬ: "Bad tag"}'),
+                 encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_catalog(y, tmp_path)
+
+
 def test_duplicate_code_word_rejected(tmp_path):
     y = tmp_path / "p.yaml"
     y.write_text(TEST_YAML.replace('code_word: "АНТИСЛИВ"', 'code_word: "старт"'), encoding="utf-8")
@@ -342,7 +364,8 @@ def test_shipped_config_matches_task():
     cat = load_catalog(ROOT / "products.yaml", ROOT)
     plan, mama, slogi = cat.products["plan2027"], cat.products["mama"], cat.products["slogi"]
     assert plan.sale_until == date(2027, 2, 28)
-    assert mama.code_word == "СТАРТ" and plan.code_word == "АНТИСЛИВ"
+    assert mama.code_word == "ГАЙД" and plan.code_word == "АНТИСЛИВ"
+    assert mama.code_word_src == "a" and mama.extra_code_words == {"СХЕМА": "g", "СТАРТ": ""}
     assert [(s.after_days, s.on_date, s.force) for s in plan.care] == [
         (3, None, False), (7, None, False), (14, None, False),
         (None, date(2027, 1, 19), True)]  # 29.11: Владимир оставил только дни риска

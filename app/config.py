@@ -493,6 +493,13 @@ class Product:
     care: list[CareStep] = field(default_factory=list)
     release: Release | None = None
     code_word: str = ""
+    code_word_src: str = ""                                   # метка сегмента для code_word (src:<метка>)
+    extra_code_words: dict[str, str] = field(default_factory=dict)  # ещё слова → метка сегмента ("" — без метки)
+
+    def all_code_words(self) -> list[tuple[str, str]]:
+        """Все кодовые слова продукта с метками сегмента: сначала основное, потом дополнительные."""
+        words = [(self.code_word, self.code_word_src)] if self.code_word else []
+        return words + list(self.extra_code_words.items())
 
     def is_on_sale(self, today: date) -> bool:
         if not self.active:
@@ -533,13 +540,18 @@ class Catalog:
     short_description: str = ""
 
     def by_code_word(self, text: str | None) -> Product | None:
+        return self.by_code_word_src(text)[0]
+
+    def by_code_word_src(self, text: str | None) -> tuple[Product | None, str]:
+        """Слово, написанное в бот → (продукт, метка сегмента). СХЕМА → (mama, "g"); нет такого слова → (None, "")."""
         norm = normalize_word(text or "")
         if not norm:
-            return None
+            return None, ""
         for p in self.products.values():
-            if p.code_word and normalize_word(p.code_word) == norm:
-                return p
-        return None
+            for word, src in p.all_code_words():
+                if normalize_word(word) == norm:
+                    return p, src
+        return None, ""
 
     def by_type_word(self, text: str | None) -> list[tuple[Product, ProductType]]:
         """Человек сам написал название типа («туман», «Стёкло», "«Тишина»") — все продукты с таким типом."""
@@ -806,6 +818,9 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
             care=care,
             release=release,
             code_word=str(raw.get("code_word") or ""),
+            code_word_src=str(raw.get("code_word_src") or "").strip().lower(),
+            extra_code_words={str(k): str(v or "").strip().lower()
+                              for k, v in (raw.get("extra_code_words") or {}).items()},
         )
 
     # Связки: проверяем ссылки на другие продукты
@@ -846,14 +861,17 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
     # Кодовые слова: без повторов
     seen: dict[str, str] = {}
     for p in products.values():
-        if not p.code_word:
-            continue
-        norm = normalize_word(p.code_word)
-        if not norm:
-            raise ConfigError(f"products.{p.key}.code_word: нужны буквы или цифры")
-        if norm in seen:
-            raise ConfigError(f"Кодовое слово {p.code_word!r} у {seen[norm]} и {p.key}")
-        seen[norm] = p.key
+        if p.extra_code_words and not p.code_word:
+            raise ConfigError(f"products.{p.key}.extra_code_words: сначала задай основное code_word")
+        for word, src in p.all_code_words():
+            norm = normalize_word(word)
+            if not norm:
+                raise ConfigError(f"products.{p.key}: кодовое слово {word!r} — нужны буквы или цифры")
+            if norm in seen:
+                raise ConfigError(f"Кодовое слово {word!r} у {seen[norm]} и {p.key}")
+            if src and not re.fullmatch(r"[a-z0-9_-]{1,40}", src):
+                raise ConfigError(f"products.{p.key}: метка {src!r} у слова {word!r} — только a-z, 0-9, _ и -")
+            seen[norm] = p.key
     # Название типа, написанное в чат, не должно совпадать с кодовым словом (кодовое слово важнее)
     for p in products.values():
         for t in p.types:
