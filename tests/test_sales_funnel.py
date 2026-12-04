@@ -375,7 +375,7 @@ def test_welcome_thanks_and_common_texts(cat):
     assert "Открой в «Файлах» на iPhone или в Adobe/Xodo на Android" in w
     assert plan.texts["thanks"].startswith("Готово, планер твой 🎉\nНачни с одного: найди страницу своего типа")
     assert "/files" in plan.texts["thanks"]
-    assert "thanks_bundle" not in plan.texts
+    assert plan.texts["thanks_bundle"].startswith("Готово, планер и гайд твои 🎉") and "/files" in plan.texts["thanks_bundle"]
     assert "/start" not in cat.common["reminders_stopped"]
     assert "/files" in cat.common["start_no_link"]
     assert "/start — начать" not in cat.common["help"]
