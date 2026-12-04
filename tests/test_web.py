@@ -116,3 +116,18 @@ async def test_public_dir_served(funnel, tmp_path):
         assert "Оферта" in await (await c.get("/offer.html")).text()
         # служебные маршруты не перекрыты статикой
         assert await (await c.get("/health")).text() == "ok"
+
+
+async def test_health_telegram_heartbeat(funnel, tmp_path):
+    import dataclasses
+    import time
+    funnel.s = dataclasses.replace(funnel.s, db_path=tmp_path / "bot.sqlite3")
+    hb = tmp_path / "heartbeat"
+    async with await client_for(funnel) as c:
+        hb.unlink(missing_ok=True)
+        assert (await c.get("/health/telegram")).status == 503
+        hb.write_text(str(int(time.time())))
+        r = await c.get("/health/telegram")
+        assert r.status == 200 and await r.text() == "ok"
+        hb.write_text(str(int(time.time()) - 600))
+        assert (await c.get("/health/telegram")).status == 503

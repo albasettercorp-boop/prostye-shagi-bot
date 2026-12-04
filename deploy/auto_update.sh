@@ -49,7 +49,8 @@ if [ "$ok" = 1 ]; then
 fi
 
 log "❌ Версия $S не запустилась — возвращаю прошлую"
-echo "$SHA" > "$STATE/failed_sha"
+# Если причина — нет связи с Telegram (а не сама версия), не помечаем её плохой: поставится, когда связь вернётся.
+if tg_reach "$(envval TG_PROXY)"; then echo "$SHA" > "$STATE/failed_sha"; else log "Telegram недоступен — повторю обновление позже"; fi
 tar -C "$APP" -xzf "$STATE/prev.tgz"
 chown -R "$APP_USER:$APP_USER" "$APP"; chmod 600 "$APP/.env"
 if restart_and_wait; then
