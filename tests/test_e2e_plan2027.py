@@ -581,7 +581,8 @@ async def test_e2e_plan2027_feed(plan_root, monkeypatch):
            ", ".join(s.path.name for s in [plan.lead_magnet, plan.paid, *plan.paid_extra]))
         ck("Конфиг", "Платных файлов три: A4, телефон, обои — в этом порядке",
            [plan.paid.filename] + [x.filename for x in plan.paid_extra] == [n for n, _ in PAID_ORDER])
-        ck("Конфиг", "Допродажи выключены (bundle и upsell не заданы)", plan.bundle is None and plan.upsell is None)
+        ck("Конфиг", "Допродажа планера — только гайд после оплаты (комплекта на экране оплаты нет)",
+           plan.bundle is None and plan.upsell is not None and plan.upsell.product_key == "mama")
         ck("Конфиг", "Продажи до 28.02.2027, отсчёт напоминаний от 11.01.2027",
            str(plan.sale_until) == "2027-02-28" and str(plan.care_start) == "2027-01-11")
         ck("Конфиг", "Тихие часы 21–10 и не чаще раза в 3 дня (bot.care)",

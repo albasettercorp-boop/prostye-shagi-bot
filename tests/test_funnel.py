@@ -147,8 +147,26 @@ async def test_followup_sent_with_pay_buttons(funnel, messenger, clock):
     msg = messenger.to(U)[-1]
     assert msg["text"] == "Дожим планер"
     btns = pay_buttons(msg)
-    assert [b.text for b in btns] == ["Только планер — 990 ₽", "планер + курс — 1 990 ₽"]
+    assert [b.text for b in btns] == ["Оплатить — 990 ₽"]   # комплект — только на экране оплаты
     assert msg["kb"][-1][0].callback == "stop:plan2027"
+
+
+async def test_pay_screen_shows_bundle_with_pitch(funnel, messenger):
+    funnel.catalog.get("plan2027").bundle.pitch = "Зачем курс к планеру: объяснение"
+    await funnel.show_pay_screen(U, "plan2027")
+    msg = messenger.to(U)[-1]
+    assert [b.text for row in msg["kb"] for b in row][:2] == ["Только планер — 990 ₽", "планер + курс — 1 990 ₽"]
+    assert msg["text"].endswith("\n\nЗачем курс к планеру: объяснение")
+
+
+async def test_pay_screen_no_pitch_when_bundle_hidden(funnel, messenger):
+    funnel.catalog.get("plan2027").bundle.pitch = "Зачем курс к планеру: объяснение"
+    await pay(funnel, "s", "mama")
+    messenger.clear()
+    await funnel.show_pay_screen(U, "plan2027")
+    msg = messenger.to(U)[-1]
+    assert "объяснение" not in msg["text"]
+    assert [b.text for row in msg["kb"] for b in row][0] == "Оплатить — 990 ₽"
 
 
 async def test_followup_not_sent_to_buyer(funnel, messenger, clock):
@@ -339,7 +357,7 @@ async def test_bundle_delivers_both_files_and_no_upsell(funnel, messenger, db):
 
 async def test_bundle_button_hidden_if_second_product_owned(funnel):
     await pay(funnel, "s", "mama")
-    kb = funnel.pay_keyboard(U, funnel.catalog.get("plan2027"))
+    kb = funnel.pay_keyboard(U, funnel.catalog.get("plan2027"), with_bundle=True)
     assert len(kb) == 1 and kb[0][0].text == "Оплатить — 990 ₽"
     # старая ссылка на пакет превращается в покупку одного продукта
     d = funnel.open_pay_link(token_of(funnel.pay_link("b", "plan2027", U)))

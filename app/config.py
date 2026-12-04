@@ -326,6 +326,7 @@ class Bundle:
     price: Decimal
     button: str = ""
     rk_description: str = ""
+    pitch: str = ""     # абзац на экране оплаты над кнопками: зачем второй продукт (только когда кнопка комплекта видна)
 
 
 @dataclass
@@ -760,6 +761,7 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
                 price=_money(b.get("price"), f"{where}.bundle.price"),
                 button=str(b.get("button") or ""),
                 rk_description=str(b.get("rk_description") or ""),
+                pitch=str(b.get("pitch") or "").strip(),
             )
         upsell = None
         if raw.get("upsell"):
