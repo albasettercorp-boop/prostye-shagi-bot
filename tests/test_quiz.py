@@ -220,7 +220,7 @@ async def test_full_pass_three_messages(fn, messenger, db):
     assert pdf["file"] == LEAD and pdf["caption"] == PDF_CAPTION and pdf["kb"] == []
     assert sale["text"].startswith(OFFER_HEAD + "\n\n✅ <b>План под твой тип</b> — 6 готовых «если… то…»")
     assert sale["text"].endswith(BUY_END) and f"<b>{PRICE}, одна оплата.</b>" in sale["text"]
-    assert labels(sale) == [["Посмотреть, что внутри"], [f"Только планер 2027 — {PRICE}"], ["Планер + гайд «20 форматов» — 2 190 ₽ (вместо 2 980)"]]
+    assert labels(sale) == [["Посмотреть, что внутри"], [f"Оплатить — {PRICE}"]]
     assert cbs(sale) == ["look:plan2027"] and sale["kb"][1][0].url.startswith("https://pay.example.ru/pay/s.plan2027.")
     row = db.get_quiz(U, KEY)
     assert (row["answers"], row["step"], row["result"], row["tie"]) == ("".join(map(str, vals)), 12, "tuman", None)
@@ -418,7 +418,7 @@ async def test_type_word_during_test_and_tie(fn, messenger, db):
     await answer(fn, db, [2, 2])
     await fn.handle_text(U, "user", "Аня", "туман")             # название типа словом — как раньше
     msg = messenger.to(U)[-1]
-    assert msg["text"] == fn.type_text(fn.catalog.get(KEY), "tuman") and labels(msg)[0] == [f"Только планер 2027 — {PRICE}"], ["Планер + гайд «20 форматов» — 2 190 ₽ (вместо 2 980)"]
+    assert msg["text"] == fn.type_text(fn.catalog.get(KEY), "tuman") and labels(msg)[0] == [f"Оплатить — {PRICE}"]
     assert db.get_quiz(U, KEY)["step"] == 2                     # тест не тронут
     await answer(fn, db, answers_for(4, 4, 1, 0), start=2)
     assert db.get_quiz(U, KEY)["tie"] == "razgon,tuman"
@@ -477,7 +477,7 @@ async def test_followup_done(fn, messenger, db):
                                   "Без плана на этот день всё повторится")
     assert "✅ 🔔 бот напишет сам: 13, 17, 19 и 24 января" in msg["text"]
     assert msg["text"].endswith(f"«Анти-слив планер 2027» — {PRICE}, одна оплата 👇")
-    assert labels(msg) == [["Посмотреть, что внутри"], [f"Только планер 2027 — {PRICE}"], ["Планер + гайд «20 форматов» — 2 190 ₽ (вместо 2 980)"], ["Не напоминать"]]
+    assert labels(msg) == [["Посмотреть, что внутри"], [f"Оплатить — {PRICE}"], ["Не напоминать"]]
     assert not any(c.startswith(("type:", "qt:", "qs:")) for c in cbs(msg))   # тип известен — кнопок типов нет
     assert db.has_event(U, KEY, "followup_0")
 
@@ -488,7 +488,7 @@ async def test_followup_done_with_tie_not_chosen(fn, messenger, db):
     messenger.clear()
     await tick(fn, 30)
     [msg] = messenger.to(U)
-    assert labels(msg) == [["Разгон"], ["Туман"], ["Посмотреть, что внутри"], [f"Только планер 2027 — {PRICE}"], ["Планер + гайд «20 форматов» — 2 190 ₽ (вместо 2 980)"], ["Не напоминать"]]
+    assert labels(msg) == [["Разгон"], ["Туман"], ["Посмотреть, что внутри"], [f"Оплатить — {PRICE}"], ["Не напоминать"]]
     await fn.quiz_pick(U, KEY, "tuman", msg["id"])              # выбор с кнопки дожима — новым сообщением
     assert [m["type"] for m in messenger.to(U)[-3:]] == ["text", "file", "text"] and messenger.to(U)[-3]["id"] != msg["id"]
 
@@ -619,7 +619,7 @@ async def test_course_by_link_has_no_quiz(fn, messenger, db):
     await tick(fn, 1440)
     [d] = messenger.to(U)
     assert d["text"].startswith("Промпты попробовал?")
-    assert labels(d) == [[f"Только гайд «20 форматов» — {rub(1990)}"], ["Гайд + планер 2027 — 2 190 ₽ (вместо 2 980)"], ["Не напоминать"]]
+    assert labels(d) == [[f"Оплатить — {rub(1990)}"], ["Не напоминать"]]
     assert not any(c.startswith(("type:", "q", "look:")) for c in cbs(d))
     assert db.get_quiz(U, "mama") is None and await fn.quiz_start(U, "mama") is None
 
