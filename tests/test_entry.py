@@ -311,7 +311,7 @@ async def test_shipped_upsells_after_purchase(settings, db, messenger, clock, tm
 
     await funnel.show_pay_screen(1, "mama")         # экран оплаты гайда: объяснение «зачем» + кнопка комплекта
     screen = messenger.to(1)[-1]
-    assert "Зачем он к гайду" in screen["text"]
+    assert "Зачем:" in screen["text"]
     assert [b.text for row in screen["kb"] for b in row] == [
         "Только гайд «20 форматов» — 1\xa0990\xa0₽", "Гайд + планер — 2 190 ₽ (планер +200 ₽)"]
 
