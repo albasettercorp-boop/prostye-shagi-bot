@@ -1491,7 +1491,15 @@ class Funnel:
                 text += "\n\n" + self.common("quiz_consent_text")
         elif is_new and (self.s.offer_url or self.s.privacy_url) and self.common("legal_notice"):
             text += "\n\n" + self.common("legal_notice")
-        res = await self.m.send_text(tg_id, text.strip(), self.quiz_start_keyboard(product))
+        cover = product.quiz.intro_photo
+        res = ERROR
+        if cover and cover.exists and caption_len(text.strip()) <= TG_CAPTION_MAX:
+            # обложка теста: картинка, приветствие подписью и [Начать тест] под ней
+            res = await self.m.send_photo(tg_id, cover, text.strip(), self.quiz_start_keyboard(product))
+        elif cover and not cover.exists:
+            log.warning("Нет обложки теста: %s", cover.path)
+        if res == ERROR:
+            res = await self.m.send_text(tg_id, text.strip(), self.quiz_start_keyboard(product))
         self._send_result(tg_id, res)
         if self.s.consent_mode != "click" and is_new:
             self.schedule_followups(tg_id, product, self.now())   # notice: лид — с /start, как раньше с PDF
@@ -1622,21 +1630,48 @@ class Funnel:
                 self._send_result(tg_id, res)
                 if res == BLOCKED:
                     return
+        kb = self.quiz_offer_keyboard(tg_id, product)
+        # quiz.texts.btn_next — продажа не сразу: под PDF кнопка шага, оффер приходит по нажатию (05.12.2026)
+        step_btn = self.qtext(product, "btn_next") if kb else ""
         lm = product.lead_magnet
         if lm and lm.exists:
-            res = await self.m.send_file(tg_id, lm, self.qtext(product, "pdf_caption") or lm.caption)
+            caption = self.qtext(product, "pdf_caption") or lm.caption
+            if step_btn and self.qtext(product, "pdf_caption_next"):
+                caption = self.qtext(product, "pdf_caption_next")
+            res = await self.m.send_file(tg_id, lm, caption,
+                                         [[Button(step_btn, callback=f"qo:{product.key}")]] if step_btn else None)
             self._send_result(tg_id, res)
             if res == BLOCKED:
                 return
             if res == OK:
                 self.db.mark_magnet_sent(tg_id, product.key)
+                if step_btn:
+                    return
         elif lm:
             log.warning("Нет файла лид-магнита: %s", lm.path)
-        kb = self.quiz_offer_keyboard(tg_id, product)
         if not kb:
             return
         res = await self.m.send_text(tg_id, self.quiz_offer_text(product, type_key), kb)
         self._send_result(tg_id, res)
+
+    async def quiz_offer(self, tg_id: int, key: str, message_id: int | None = None) -> str | None:
+        """Кнопка шага под PDF самотеста (quiz.texts.btn_next) → продажа под тип с [Посмотреть, что внутри]
+        и [Оплатить]. Кнопку под PDF снимаем, чтобы второй раз не нажимали."""
+        product = self.catalog.get(key)
+        if not product or not product.quiz or not await self._quiz_guard(tg_id, product):
+            return None
+        row = self.db.get_quiz(tg_id, key)
+        if not row or not row["result"]:
+            return None
+        self.db.log_event(tg_id, key, "quiz_next", self.now())
+        if message_id:
+            await self._strip_keyboard(tg_id, message_id)
+        kb = self.quiz_offer_keyboard(tg_id, product)
+        if not kb:
+            return None
+        res = await self.m.send_text(tg_id, self.quiz_offer_text(product, row["result"]), kb)
+        self._send_result(tg_id, res)
+        return None
 
     async def _quiz_card_result(self, tg_id: int, product: Product, card: FileSpec, diag: str,
                                 edit_mid: int | None, old_mid: int | None) -> str:

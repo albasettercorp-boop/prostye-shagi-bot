@@ -383,7 +383,7 @@ def test_shipped_config_entry_and_slogi():
     assert "Забрать ходилку" in cat.products["slogi"].texts["consent_text"]
     assert cat.products["plan2027"].active
     assert cat.products["mama"].active   # 02.12.2026: гайд «20 форматов» включён по «да» Владимира
-    assert cat.products["mama"].video and cat.products["mama"].texts["btn_get"] == "Досмотрел ✓"
+    assert cat.products["mama"].video and cat.products["mama"].texts["btn_get"] == "Досмотрел ✅"
     for name in ("start_no_link", "coming_soon"):
         t = cat.common[name]
         low = t.lower()
