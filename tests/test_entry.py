@@ -300,6 +300,39 @@ async def test_shipped_texts_no_contradiction_when_paid_file_missing(settings, d
     assert not any("Вот ваш курс" in t for t in sent) and messenger.files_to(U) == []
 
 
+async def test_shipped_upsells_after_purchase(settings, db, messenger, clock, tmp_path):
+    """04.12.2026: доп. продажи v2 из боевого products.yaml."""
+    cat = load_catalog(ROOT / "products.yaml", ROOT)
+    for p in cat.products.values():                 # платные PDF в git не лежат — подкладываем заглушки
+        p.paid.path = tmp_path / f"{p.key}.pdf"
+        p.paid.path.write_bytes(b"%PDF-1.4")
+        p.paid_extra = []
+    funnel = Funnel(settings, cat, db, messenger, clock=clock)
+
+    await funnel.show_pay_screen(1, "mama")         # экран оплаты гайда: объяснение «зачем» + кнопка комплекта
+    screen = messenger.to(1)[-1]
+    assert "Зачем он к гайду" in screen["text"]
+    assert [b.text for row in screen["kb"] for b in row] == [
+        "Только гайд «20 форматов» — 1\xa0990\xa0₽", "Гайд + планер — 2 190 ₽ (планер +200 ₽)"]
+
+    await buy(funnel, "s", "mama", tg=1)            # гайд → планер за 490
+    last = messenger.to(1)[-1]
+    assert last["text"].startswith("Гайд у тебя ✅") and "<b>490\xa0₽</b>" in last["text"]
+    assert [b.text for row in last["kb"] for b in row] == ["Добавить планер за 490\xa0₽"]
+
+    await buy(funnel, "b", "mama", tg=2)            # комплект — второго предложения нет, своё «спасибо»
+    assert texts(messenger, 2)[0].startswith("Готово, гайд и планер твои")
+    assert not any("Гайд у тебя ✅" in t for t in texts(messenger, 2))
+
+    await funnel.show_pay_screen(3, "plan2027")     # у планера комплекта нет
+    assert [b.text for row in messenger.to(3)[-1]["kb"] for b in row][0] == "Оплатить — 990\xa0₽"
+    await buy(funnel, "s", "plan2027", tg=3)        # планер → гайд за 1 290
+    assert texts(messenger, 3)[-1].startswith("Планер твой ✅") and "1\xa0290\xa0₽" in texts(messenger, 3)[-1]
+
+    await buy(funnel, "s", "slogi", tg=4)           # «Слоги» → гайд за 1 290
+    assert texts(messenger, 4)[-1].startswith("Тренажёр твой ✅") and "1\xa0290\xa0₽" in texts(messenger, 4)[-1]
+
+
 # ---------------------------------------------------------------- слой aiogram: /start, текст, /files, /stats
 
 

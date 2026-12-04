@@ -21,9 +21,14 @@ def test_shipped_products_yaml_is_valid():
     mama, plan, slogi = cat.products["mama"], cat.products["plan2027"], cat.products["slogi"]
     assert mama.price == 1990   # гайд «20 форматов» (Владимир поднял 03.12.2026)
     assert slogi.price == 990
-    # 29.11: допродажи выключены, пока курс не утверждён (архив — docs/upsell_archive.md)
+    # 04.12.2026: доп. продажи v2 — комплект только у гайда (+200 ₽ за планер, с объяснением), разовые после оплаты
+    assert mama.bundle.with_key == "plan2027" and mama.bundle.price == 2190 and "Зачем он к гайду" in mama.bundle.pitch
+    assert plan.bundle is None and slogi.bundle is None
+    assert (mama.upsell.product_key, mama.upsell.price) == ("plan2027", 490)
+    assert (plan.upsell.product_key, plan.upsell.price) == ("mama", 1290)
+    assert (slogi.upsell.product_key, slogi.upsell.price) == ("mama", 1290)
     for p in (mama, plan, slogi):
-        assert p.bundle is None and p.upsell is None
+        assert p.upsell.valid_hours == 24 and "{until}" in p.upsell.text
 
 
 def _yaml(tmp_path, text):

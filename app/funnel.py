@@ -462,13 +462,16 @@ class Funnel:
         return 200, "ok"
 
     # ---------------------------------------------------------- keyboards
-    def pay_keyboard(self, tg_id: int, product: Product, owned: set[str] | None = None) -> Keyboard:
+    def pay_keyboard(self, tg_id: int, product: Product, owned: set[str] | None = None,
+                     with_bundle: bool = False) -> Keyboard:
+        """Кнопки оплаты. Комплект (with_bundle) — только на экране оплаты, где над кнопками есть
+        объяснение bundle.pitch; в дожимах и подписях без объяснения — одна кнопка «Оплатить»."""
         owned = self.db.owned_products(tg_id) if owned is None else owned
         if product.key in owned or not product.is_on_sale(self.today()):
             return []
         rows: Keyboard = []
         bundle_other = None
-        if product.bundle:
+        if product.bundle and with_bundle:
             other = self.catalog.get(product.bundle.with_key)
             if other and other.key not in owned and other.is_on_sale(self.today()):
                 bundle_other = other
@@ -782,9 +785,10 @@ class Funnel:
         product = self.catalog.get(key)
         if not product:
             return
-        kb = await self._can_buy(tg_id, product, self.pay_keyboard)
+        kb = await self._can_buy(tg_id, product, lambda t, p, o: self.pay_keyboard(t, p, o, with_bundle=True))
         if kb is None:
             return
+        bundle_shown = len(kb) > 1
         if via == "look":
             self.db.log_event(tg_id, key, "look", self.now())
         if await self.send_preview_album(tg_id, product) == BLOCKED:
@@ -794,6 +798,8 @@ class Funnel:
             kb.append([Button(self.common("btn_faq") or "Вопросы", callback=f"faq:{key}")])
         text = self.ptext(product, "pay_screen") or self.common(
             "pay_screen", title=product.title, price=rub(product.price))
+        if bundle_shown and product.bundle and product.bundle.pitch:
+            text = text.rstrip() + "\n\n" + product.bundle.pitch
         res = await self.m.send_text(tg_id, text, kb)
         self._send_result(tg_id, res)
 
