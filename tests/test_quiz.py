@@ -931,7 +931,7 @@ async def test_result_then_step_button_then_offer(root, click, db, messenger):
     msgs = messenger.to(U)
     assert [m["type"] for m in msgs][-2:] == ["text", "file"]          # диагноз и PDF, продажи пока нет
     pdf = msgs[-1]
-    assert labels(pdf) == [["Как не слиться в этот раз 👉"]] and cbs(pdf) == ["qo:plan2027"]
+    assert labels(pdf) == [["Как не слиться в этот раз 🎯"]] and cbs(pdf) == ["qo:plan2027"]
     assert "как не слиться в этот раз" in pdf["caption"] and "990" not in pdf["caption"]
     assert db.one("SELECT magnet_sent FROM leads WHERE tg_id=?", (U,))["magnet_sent"] == 1
 
