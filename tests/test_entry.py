@@ -313,7 +313,7 @@ async def test_shipped_upsells_after_purchase(settings, db, messenger, clock, tm
     screen = messenger.to(1)[-1]
     assert "Зачем:" in screen["text"]
     assert [b.text for row in screen["kb"] for b in row] == [
-        "Только гайд «20 форматов» — 1\xa0990\xa0₽", "Гайд + планер — 2 190 ₽ (планер +200 ₽)"]
+        "Только гайд «20 форматов» — 1\xa0990\xa0₽", "Гайд + планер — 2 480 ₽ (планер +490 ₽)"]
 
     await buy(funnel, "s", "mama", tg=1)            # гайд → планер за 490
     last = messenger.to(1)[-1]
@@ -327,10 +327,10 @@ async def test_shipped_upsells_after_purchase(settings, db, messenger, clock, tm
     await funnel.show_pay_screen(3, "plan2027")     # у планера комплекта нет
     assert [b.text for row in messenger.to(3)[-1]["kb"] for b in row][0] == "Оплатить — 990\xa0₽"
     await buy(funnel, "s", "plan2027", tg=3)        # планер → гайд за 1 290
-    assert texts(messenger, 3)[-1].startswith("Планер твой ✅") and "1\xa0290\xa0₽" in texts(messenger, 3)[-1]
+    assert texts(messenger, 3)[-1].startswith("Планер твой ✅") and "1\xa0490\xa0₽" in texts(messenger, 3)[-1]
 
     await buy(funnel, "s", "slogi", tg=4)           # «Слоги» → гайд за 1 290
-    assert texts(messenger, 4)[-1].startswith("Тренажёр твой ✅") and "1\xa0290\xa0₽" in texts(messenger, 4)[-1]
+    assert texts(messenger, 4)[-1].startswith("Тренажёр твой ✅") and "1\xa0490\xa0₽" in texts(messenger, 4)[-1]
 
 
 # ---------------------------------------------------------------- слой aiogram: /start, текст, /files, /stats
