@@ -25,8 +25,12 @@ def check(settings, catalog) -> int:
     problems = settings.check_for_run()
     files = missing_files(catalog)
     print(f"Бот: {catalog.bot_name}; продукты: {', '.join(catalog.products)}")
-    print(f"Режим Robokassa: {'ТЕСТОВЫЙ (IsTest=1)' if settings.rk_is_test else 'БОЕВОЙ'}; "
-          f"алгоритм подписи: {settings.rk_hash_algo}; Receipt: {'да' if settings.rk_send_receipt else 'нет'}")
+    if settings.payment_provider == "yookassa":
+        print(f"Касса: ЮKassa, {settings.pay_mode_text}; shopId: {settings.yk_shop_id or '—'}; "
+              f"уведомления: {settings.public_base_url}/yookassa/notify")
+    else:
+        print(f"Режим Robokassa: {'ТЕСТОВЫЙ (IsTest=1)' if settings.rk_is_test else 'БОЕВОЙ'}; "
+              f"алгоритм подписи: {settings.rk_hash_algo}; Receipt: {'да' if settings.rk_send_receipt else 'нет'}")
     print(f"Вход: {'только по ссылке, без меню' if catalog.start_mode == 'link' else 'меню выбора продукта'} "
           f"(bot.start_mode: {catalog.start_mode})")
     for key, p in catalog.products.items():
@@ -187,7 +191,7 @@ async def run(settings, catalog) -> None:
     files = missing_files(catalog)
     if files:
         log.warning("Не найдены файлы: %s", "; ".join(files))
-    mode = "ТЕСТОВЫЙ режим Robokassa (IsTest=1)" if settings.rk_is_test else "БОЕВОЙ режим Robokassa"
+    mode = settings.pay_mode_text
     await funnel.notify_admins(f"Бот запущен. {mode}." + (f"\nНет файлов: {len(files)} (см. журнал)" if files else ""))
 
     polling = asyncio.create_task(dp.start_polling(bot, handle_signals=False))

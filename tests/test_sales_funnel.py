@@ -231,7 +231,7 @@ async def test_faq_with_single_pay_button(make, messenger, db):
     r = rows(msg)
     assert len(r) == 1 and len(r[0]) == 1 and r[0][0][0] == f"Оплатить — {PRICE}" and r[0][0][1]
     t = visible(msg["text"])
-    for must in ("Сколько сил нужно?", "рассчитан на срывы", "Картой через Robokassa"):
+    for must in ("Сколько сил нужно?", "рассчитан на срывы", "Картой на защищённой странице оплаты"):
         assert must in t, must
     assert "вернём" not in t.lower() and "возврат" not in t.lower()     # возврат не обещаем (Владимир, 02.12.2026)
     assert db.has_event(U, "plan2027", "faq")

@@ -19,6 +19,7 @@ from typing import Awaitable, Callable, Mapping, Protocol
 from zoneinfo import ZoneInfo
 
 from . import robokassa as rk
+from . import yookassa as yk
 from .config import Catalog, FileSpec, Followup, Product, Settings, normalize_word
 from .db import DB, Order
 
@@ -173,6 +174,7 @@ class PayDecision:
     page: str = ""              # invalid | closed | owned | expired | error
     product: Product | None = None
     order: Order | None = None
+    description: str = ""       # для ЮKassa: платёж создаётся асинхронно в open_pay_link_async
 
 
 # ------------------------------------------------------------------ funnel
@@ -193,6 +195,7 @@ class Funnel:
         self._consent_locks: dict[tuple[int, str], asyncio.Lock] = {}
         self._album_locks: dict[tuple[int, str], asyncio.Lock] = {}
         self._quiz_locks: dict[tuple[int, str], asyncio.Lock] = {}
+        self.yk_client = yk.YooKassaClient(settings.yk_shop_id, settings.yk_secret_key)
 
     # ---------------------------------------------------------- utils
     def now(self) -> float:
@@ -384,16 +387,79 @@ class Funnel:
 
         order = self.db.create_order(
             tg_id=tg_id, product_key=key, items=items, kind=order_kind, amount=amount,
-            base_amount=product.price, is_test=self.s.rk_is_test, now=now,
+            base_amount=product.price, is_test=self.s.pay_is_test, now=now,
             offer_id=offer_id if kind == "u" else None,
         )
         self.db.log_event(tg_id, key, f"pay_click_{order_kind}", now)
+        if self.s.payment_provider == "yookassa":
+            return PayDecision("yookassa", product=product, order=order, description=desc)
         try:
             url = self.build_rk_url(order, desc)
         except rk.RobokassaError:
             log.exception("Не удалось собрать ссылку Robokassa")
             return PayDecision("page", page="error", product=product)
         return PayDecision("redirect", url=url, product=product, order=order)
+
+    async def open_pay_link_async(self, token: str) -> PayDecision:
+        """Как open_pay_link, но для ЮKassa ещё и создаёт платёж (нужен запрос к API)."""
+        d = self.open_pay_link(token)
+        if d.action != "yookassa":
+            return d
+        order = d.order
+        body = yk.payment_body(
+            amount=order.amount, description=d.description, order_id=order.id, tg_id=order.tg_id,
+            product_key=order.product_key,
+            return_url=f"{self.s.public_base_url}/yookassa/return?order={order.id}",
+        )
+        try:
+            payment = await self.yk_client.create_payment(body, idempotence_key=f"order-{order.id}")
+            url = payment["confirmation"]["confirmation_url"]
+        except (yk.YooKassaError, KeyError, TypeError, OSError, asyncio.TimeoutError):
+            log.exception("Не удалось создать платёж ЮKassa для заказа %s", order.id)
+            return PayDecision("page", page="error", product=d.product)
+        log.info("ЮKassa: заказ %s → платёж %s", order.id, payment.get("id"))
+        return PayDecision("redirect", url=url, product=d.product, order=order)
+
+    async def handle_yk_notification(self, data: Mapping) -> tuple[int, str]:
+        """HTTP-уведомление ЮKassa. Телу не верим: перепроверяем платёж через API.
+
+        200 — приняли (ЮKassa больше не повторит), иначе ЮKassa повторит уведомление позже.
+        """
+        if not isinstance(data, Mapping) or data.get("type") != "notification":
+            return 400, "bad body"
+        event = data.get("event")
+        obj = data.get("object") if isinstance(data.get("object"), Mapping) else {}
+        if event != "payment.succeeded":
+            log.info("ЮKassa: событие %s (%s) — пропускаю", event, obj.get("id"))
+            return 200, "ignored"
+        try:
+            payment = await self.yk_client.get_payment(str(obj.get("id", "")))
+        except (yk.YooKassaError, OSError, asyncio.TimeoutError):
+            log.exception("ЮKassa: не удалось проверить платёж %s", obj.get("id"))
+            return 502, "retry later"
+        try:
+            order_id = int((payment.get("metadata") or {}).get("order_id", ""))
+        except ValueError:
+            log.warning("ЮKassa: платёж %s без нашего order_id", payment.get("id"))
+            return 200, "not ours"
+        order = self.db.get_order(order_id)
+        if not order:
+            log.warning("ЮKassa: неизвестный заказ %s (платёж %s)", order_id, payment.get("id"))
+            return 200, "unknown order"
+        problem = yk.check_succeeded(payment, order.id, order.amount)
+        if problem:
+            log.error("ЮKassa: платёж %s по заказу %s не принят: %s", payment.get("id"), order.id, problem)
+            self.spawn(self.notify_admins(
+                f"ВНИМАНИЕ: ЮKassa, заказ #{order.id}, платёж {payment.get('id')}: {problem}. "
+                f"Файл не выдан, проверьте в кабинете ЮKassa."))
+            return 200, "rejected"
+        method = (payment.get("payment_method") or {}).get("type") or ""
+        newly = self.db.mark_paid(order.id, self.now(), yk.format_value(payment["amount"]["value"]),
+                                  yk.fee_of(payment), f"yookassa:{method}:{payment.get('id')}"[:120])
+        if newly:
+            log.info("Оплачен заказ %s через ЮKassa (%s, %s)", order.id, order.kind, order.amount)
+            self.spawn(self.deliver_order(order.id))
+        return 200, "ok"
 
     # ---------------------------------------------------------- keyboards
     def pay_keyboard(self, tg_id: int, product: Product, owned: set[str] | None = None) -> Keyboard:
@@ -904,7 +970,8 @@ class Funnel:
                 await self.notify_admins(
                     f"Оплата{test}: {rub(order.amount)} — {kind_ru}: {items_ru}\n"
                     f"Заказ #{order.id}, пользователь {order.tg_id} ({uname}), {status}.")
-                if order.kind != "upsell":
+                # файла ещё нет («оплата получена, готовим») — «Гайд у тебя ✅» противоречило бы этому
+                if order.kind != "upsell" and not missing:
                     await self.maybe_upsell(order)
                 return True
             # «Нет связи» — только если в этой попытке не ушло ни одного сообщения. Если «Спасибо» ушло,

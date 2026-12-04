@@ -1,4 +1,4 @@
-"""HTTP-сервер (aiohttp): ResultURL / SuccessURL / FailURL Robokassa и короткие ссылки /pay/.
+"""HTTP-сервер (aiohttp): ResultURL / SuccessURL / FailURL Robokassa, уведомления ЮKassa и короткие ссылки /pay/.
 
 Сервер слушает 127.0.0.1:8080, наружу его публикует Caddy по HTTPS.
 """
@@ -93,11 +93,38 @@ PAY_PAGES = {
 
 async def pay_redirect(request: web.Request) -> web.Response:
     funnel = request.app[FUNNEL_KEY]
-    decision = funnel.open_pay_link(request.match_info["token"])
+    decision = await funnel.open_pay_link_async(request.match_info["token"])
     if decision.action == "redirect":
         raise web.HTTPFound(decision.url)
     title, text = PAY_PAGES.get(decision.page, PAY_PAGES["error"])
     return page(funnel, title, text, status=200 if decision.page != "invalid" else 404)
+
+
+async def yk_notify(request: web.Request) -> web.Response:
+    funnel = request.app[FUNNEL_KEY]
+    peer = request.headers.get("X-Forwarded-For", request.remote)
+    try:
+        data = await request.json()
+    except Exception:  # noqa: BLE001
+        log.warning("ЮKassa-уведомление от %s: не JSON", peer)
+        return web.Response(text="bad json", status=400)
+    log.info("ЮKassa-уведомление от %s: %s", peer, data.get("event") if isinstance(data, dict) else "?")
+    status, text = await funnel.handle_yk_notification(data)
+    return web.Response(text=text, status=status, content_type="text/plain")
+
+
+async def yk_return(request: web.Request) -> web.Response:
+    funnel = request.app[FUNNEL_KEY]
+    paid = False
+    try:
+        order = funnel.db.get_order(int(request.query.get("order", "0")))
+        paid = bool(order and order.status == "paid")
+    except ValueError:
+        pass
+    if paid:
+        return page(funnel, "Оплата прошла", "Спасибо! Файлы уже в Telegram-боте. Если их нет — напиши боту /files.")
+    return page(funnel, "Спасибо!", "Если оплата прошла, файлы придут в Telegram-бот в течение пары минут. "
+                "Не пришли — напиши боту /files. Если оплату отменили — деньги не списаны, можно вернуться в бот.")
 
 
 async def health(request: web.Request) -> web.Response:
@@ -114,6 +141,8 @@ def build_app(funnel: Funnel, public_dir: Path | None = None) -> web.Application
     ):
         app.router.add_get(path, handler)
         app.router.add_post(path, handler)
+    app.router.add_post("/yookassa/notify", yk_notify)
+    app.router.add_get("/yookassa/return", yk_return)
     app.router.add_get("/pay/{token}", pay_redirect)
     app.router.add_get("/health", health)
 
