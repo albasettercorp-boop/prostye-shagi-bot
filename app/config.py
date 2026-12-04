@@ -110,6 +110,10 @@ class Settings:
     rk_culture: str = "ru"
     rk_inv_id_start: int = 100000
 
+    payment_provider: str = "robokassa"   # PAYMENT_PROVIDER: robokassa | yookassa
+    yk_shop_id: str = ""                  # YK_SHOP_ID: shopId из кабинета ЮKassa
+    yk_secret_key: str = ""               # YK_SECRET_KEY: секретный ключ (test_… или live_…)
+
     link_secret: str = ""
     offer_url: str = ""
     privacy_url: str = ""
@@ -123,6 +127,21 @@ class Settings:
     tg_force_ipv4: bool = True   # TG_FORCE_IPV4: соединяться с api.telegram.org только по IPv4 (сломанный IPv6 на VPS → таймауты)
     tg_proxy: str = ""           # TG_PROXY: http(s)://… или socks5://user:pass@host:port, если Telegram API с сервера недоступен напрямую
     tg_timeout_sec: int = 60     # TG_TIMEOUT_SEC: таймаут запроса к Telegram API
+
+    @property
+    def yk_is_test(self) -> bool:
+        return self.yk_secret_key.startswith("test_")
+
+    @property
+    def pay_is_test(self) -> bool:
+        """Новые заказы — тестовые? Зависит от выбранной кассы."""
+        return self.yk_is_test if self.payment_provider == "yookassa" else self.rk_is_test
+
+    @property
+    def pay_mode_text(self) -> str:
+        if self.payment_provider == "yookassa":
+            return "ТЕСТОВЫЙ магазин ЮKassa" if self.yk_is_test else "БОЕВОЙ режим ЮKassa"
+        return "ТЕСТОВЫЙ режим Robokassa (IsTest=1)" if self.rk_is_test else "БОЕВОЙ режим Robokassa"
 
     def rk_passwords(self, is_test: bool) -> tuple[str, str]:
         """Пароли №1 и №2 для боевого или тестового режима.
@@ -143,12 +162,18 @@ class Settings:
         problems = []
         if not self.bot_token:
             problems.append("BOT_TOKEN не задан")
-        if not self.rk_merchant_login:
-            problems.append("RK_MERCHANT_LOGIN не задан")
-        p1, p2 = self.rk_passwords(self.rk_is_test)
-        mode = "тестовые (RK_TEST_PASSWORD1/2)" if self.rk_is_test else "боевые (RK_PASSWORD1/2)"
-        if not p1 or not p2:
-            problems.append(f"Пароли Robokassa {mode} не заданы")
+        if self.payment_provider == "yookassa":
+            if not self.yk_shop_id.isdigit():
+                problems.append("YK_SHOP_ID не задан (число из кабинета ЮKassa)")
+            if not self.yk_secret_key.startswith(("live_", "test_")):
+                problems.append("YK_SECRET_KEY не задан или не похож на ключ ЮKassa (live_… / test_…)")
+        else:
+            if not self.rk_merchant_login:
+                problems.append("RK_MERCHANT_LOGIN не задан")
+            p1, p2 = self.rk_passwords(self.rk_is_test)
+            mode = "тестовые (RK_TEST_PASSWORD1/2)" if self.rk_is_test else "боевые (RK_PASSWORD1/2)"
+            if not p1 or not p2:
+                problems.append(f"Пароли Robokassa {mode} не заданы")
         if not self.link_secret or len(self.link_secret) < 16:
             problems.append("LINK_SECRET не задан или короче 16 символов")
         if not self.public_base_url.startswith("https://"):
@@ -182,6 +207,10 @@ def load_settings() -> Settings:
     algo = _env("RK_HASH_ALGO", "md5").lower()
     if algo not in HASH_ALGOS:
         raise ConfigError(f"RK_HASH_ALGO должен быть одним из {HASH_ALGOS}, сейчас: {algo!r}")
+
+    provider = _env("PAYMENT_PROVIDER", "robokassa").lower()
+    if provider not in ("robokassa", "yookassa"):
+        raise ConfigError(f"PAYMENT_PROVIDER: robokassa или yookassa, сейчас: {provider!r}")
 
     consent = _env("CONSENT_MODE", "notice").lower()
     if consent not in ("notice", "click"):
@@ -219,6 +248,9 @@ def load_settings() -> Settings:
         rk_receipt_sno=_env("RK_RECEIPT_SNO"),
         rk_culture=_env("RK_CULTURE", "ru"),
         rk_inv_id_start=_env_int("RK_INV_ID_START", 100000),
+        payment_provider=provider,
+        yk_shop_id=_env("YK_SHOP_ID"),
+        yk_secret_key=_env("YK_SECRET_KEY"),
         link_secret=_env("LINK_SECRET"),
         offer_url=_env("OFFER_URL"),
         privacy_url=_env("PRIVACY_URL"),
