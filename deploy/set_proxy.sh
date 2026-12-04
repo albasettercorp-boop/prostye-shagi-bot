@@ -4,7 +4,10 @@
 #   wget -qO set_proxy.sh raw.githubusercontent.com/albasettercorp-boop/prostye-shagi-bot/main/deploy/set_proxy.sh && bash set_proxy.sh
 # Скрипт спросит IP, порт, логин и пароль прокси (пароль не отображается),
 # проверит, что через прокси Telegram открывается, и только тогда впишет TG_PROXY в .env и перезапустит бота.
+#   bash /opt/razdatchik_bot/deploy/set_proxy.sh zapas — сохранить ЗАПАСНОЙ прокси (TG_PROXY_BACKUP), бот не перезапускается.
+#   Если основной перестанет пускать в Telegram, сторож (watchdog.sh) сам переключит бота на запасной и напишет вам.
 set -uo pipefail
+VAR=TG_PROXY; [ "${1:-}" = "zapas" ] && VAR=TG_PROXY_BACKUP
 ENV=/opt/razdatchik_bot/.env
 SVC=razdatchik-bot
 TEST_URL=https://api.telegram.org/
@@ -53,9 +56,14 @@ fi
 echo "✅ Telegram открывается через прокси ($SCHEME)."
 
 cp -p "$ENV" "$ENV.bak-$(date +%Y%m%d-%H%M%S)"
-sed -i '/^[[:space:]]*TG_PROXY=/d' "$ENV"
+sed -i "/^[[:space:]]*$VAR=/d" "$ENV"
 [ -n "$(tail -c1 "$ENV")" ] && echo >> "$ENV"
-echo "TG_PROXY=$SCHEME://$CRED" >> "$ENV"
+echo "$VAR=$SCHEME://$CRED" >> "$ENV"
+if [ "$VAR" = TG_PROXY_BACKUP ]; then
+  echo "✅ Запасной прокси сохранён. Бота не перезапускаю — он работает через основной."
+  echo "   Если основной закроют, сторож за 2–4 минуты переключит бота на запасной и напишет вам в Telegram."
+  exit 0
+fi
 echo "==> Прокси записан в $ENV, перезапускаю бота…"
 
 T=$(date '+%Y-%m-%d %H:%M:%S')
