@@ -410,6 +410,7 @@ class Quiz:
     stack_head: str = ""
     stack_bullet: str = "•"     # значок перед пунктом offer_stack (например «✅»)
     stack: list[QuizStackItem] = field(default_factory=list)
+    intro_photo: FileSpec | None = None  # обложка над приветствием теста (фото, приветствие — подписью)
 
     @property
     def total(self) -> int:
@@ -809,7 +810,7 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
         texts = {str(k): str(v) for k, v in (raw.get("texts") or {}).items()}
         types = _parse_types(raw.get("types"), where, texts, root)
         preview_album = _parse_album(raw.get("preview_album"), where, root)
-        quiz = _parse_quiz(raw.get("quiz"), where, types, texts)
+        quiz = _parse_quiz(raw.get("quiz"), where, types, texts, root)
         for i, fu in enumerate(followups):
             if fu.buttons == "types" and not types:
                 raise ConfigError(f"{where}.followups: дожим с buttons: types, а у продукта нет types")
@@ -1015,7 +1016,8 @@ def _parse_types(raw: Any, where: str, texts: dict[str, str], root: Path = PROJE
     return out
 
 
-def _parse_quiz(raw: Any, where: str, types: list[ProductType], texts: dict[str, str]) -> Quiz | None:
+def _parse_quiz(raw: Any, where: str, types: list[ProductType], texts: dict[str, str],
+                root: Path | None = None) -> Quiz | None:
     """products.<ключ>.quiz — самотест кнопками. Проверяем всё, что может сломать прохождение."""
     if not raw:
         return None
@@ -1025,6 +1027,7 @@ def _parse_quiz(raw: Any, where: str, types: list[ProductType], texts: dict[str,
     intro = str(raw.get("intro") or "").strip()
     if not intro:
         raise ConfigError(f"{w}.intro: нужен текст приветствия")
+    intro_photo = _photo(raw["intro_photo"], f"{w}.intro_photo", root or Path(".")) if raw.get("intro_photo") else None
     type_keys = {t.key for t in types}
 
     answers: list[QuizAnswer] = []
@@ -1119,7 +1122,7 @@ def _parse_quiz(raw: Any, where: str, types: list[ProductType], texts: dict[str,
     return Quiz(intro=intro, answers=answers, blocks=blocks, questions=questions, texts=qtexts,
                 hint=str(raw.get("hint") or "").strip(), low_max=low_max, low_type=low_type,
                 stack_head=str(stack_raw.get("head") or "").strip(), stack=stack,
-                stack_bullet=str(stack_raw.get("bullet") or "•").strip() or "•")
+                stack_bullet=str(stack_raw.get("bullet") or "•").strip() or "•", intro_photo=intro_photo)
 
 
 def _parse_album(raw: Any, where: str, root: Path) -> PreviewAlbum | None:

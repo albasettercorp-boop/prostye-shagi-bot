@@ -187,6 +187,14 @@ def build_router(funnel: Funnel) -> Router:
         finally:
             await cb.answer(toast)
 
+    @r.callback_query(F.data.startswith("qo:"))
+    async def on_quiz_offer(cb: CallbackQuery) -> None:
+        toast = None
+        try:
+            toast = await funnel.quiz_offer(cb.from_user.id, cb.data.split(":", 1)[1], msg_id(cb))
+        finally:
+            await cb.answer(toast)
+
     @r.callback_query(F.data.startswith("stop:"))
     async def on_stop(cb: CallbackQuery) -> None:
         await cb.answer()

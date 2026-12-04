@@ -27,9 +27,12 @@ KEY = "plan2027"
 PRICE = rub(990)
 LEAD = "Анти-слив 2027 — бесплатный самотест.pdf"
 PDF_CAPTION = "Сохрани себе: все 4 типа и страница «Сделай сейчас — 2 минуты»"
-INTRO = ("«Думаете, мы будем этим пользоваться?» — самый залайканный комментарий под роликами про планеры.\n\n"
-         "Если это про тебя — хорошо. Этот планер сделан для тех, кто бросает.\n\n"
-         "Сначала узнай, где именно ты сливаешься: 12 вопросов кнопками. В конце — твой тип срыва и что сделать уже сегодня 👇")
+INTRO = ("💬 «Думаете, мы будем этим пользоваться?» — <b>самый залайканный комментарий</b> под роликами про планеры.\n\n"
+         "Если это про тебя — хорошо. Этот планер сделан <b>для тех, кто бросает</b> 🙌\n\n"
+         "🔍 Сначала узнай, <b>где именно ты сливаешься</b>:\n"
+         "✅ <b>12 вопросов</b> — отвечаешь кнопками\n"
+         "✅ в конце — <b>твой тип срыва</b>\n"
+         "✅ и <b>что сделать уже сегодня</b> 👇")
 OFFER_HEAD = "Свой тип ты знаешь. Планер берёт его и доводит тебя до конца — даже если сорвёшься:"
 BUY_END = "A4, телефон и обои в одной покупке 👇"
 TYPES = ["razgon", "tuman", "steklo", "tishina"]
@@ -71,6 +74,8 @@ def root(tmp_path):
 def cat(root):
     c = load_catalog(ROOT / "products.yaml", root)
     c.products["mama"].active = True   # гайд включён с 02.12.2026; оставлено, чтобы тесты не зависели от боевого флага
+    # Старые тесты — про выдачу подряд (PDF и сразу продажа). Шаг с кнопкой (btn_next) проверяют отдельные тесты.
+    c.products["plan2027"].quiz.texts.pop("btn_next", None)
     return c
 
 
@@ -192,7 +197,7 @@ async def test_full_pass_three_messages(fn, messenger, db):
 
     await fn.quiz_start(U, KEY, welcome["id"])
     q = messenger.to(U)[-1]
-    assert q["id"] != welcome["id"] and welcome["text"].startswith("«Думаете")        # приветствие с согласием остаётся
+    assert q["id"] != welcome["id"] and welcome["text"].startswith("💬 «Думаете")        # приветствие с согласием остаётся
     assert q["text"] == ("<b>Вопрос 1 из 12</b>\n\nМой список целей на Новый год обычно длиннее 5 пунктов.\n\n"
                          "<i>Отвечай про прошлые попытки, а не про то, как хотелось бы.</i>")
     assert labels(q) == [["Нет", "Иногда", "Да"]]                                        # без «Назад»
@@ -607,8 +612,8 @@ async def test_course_by_link_has_no_quiz(fn, messenger, db):
     """Гайд: видео-урок (файла видео в репозитории нет — текст с той же кнопкой) → «Досмотрел» → промпты с оффером."""
     await fn.start(U, "user", "Аня", "mama")
     [w] = messenger.to(U)
-    assert w["text"].startswith("Бесплатный урок: как собрать свой мини-продукт")
-    assert labels(w) == [["Досмотрел ✓"]] and cbs(w) == ["get:mama"]
+    assert w["text"].startswith("🎁 <b>Бесплатный урок:</b> как собрать свой мини-продукт")
+    assert labels(w) == [["Досмотрел ✅"]] and cbs(w) == ["get:mama"]
     await fn.consent_given(U, "mama")
     f1 = messenger.to(U)[-1]
     assert f1["type"] == "file" and f1["file"] == "Промпты для мини-продукта — бесплатно.pdf"
@@ -640,7 +645,7 @@ async def test_inactive_slogi_coming_soon(fn, messenger, db):
 async def test_code_words_open_own_funnel(fn, messenger, word, expect):
     await fn.handle_text(U, "user", "Аня", word)
     [m] = messenger.to(U)
-    assert m["text"].startswith(expect[0]) and cbs(m) == [expect[1]]
+    assert expect[0] in m["text"][:80] and cbs(m) == [expect[1]]
 
 
 async def test_planner_quiz_does_not_disturb_course(fn, messenger, db):
@@ -649,7 +654,7 @@ async def test_planner_quiz_does_not_disturb_course(fn, messenger, db):
     vals = answers_for(3, 5, 1, 2)                               # 4-й ответ — «да» словом
     await answer(fn, db, vals[:3])
     await fn.start(U, "user", "Аня", "mama")
-    assert messenger.to(U)[-1]["text"].startswith("Бесплатный урок") and cbs(messenger.to(U)[-1]) == ["get:mama"]
+    assert "Бесплатный урок" in messenger.to(U)[-1]["text"] and cbs(messenger.to(U)[-1]) == ["get:mama"]
     await fn.consent_given(U, "mama")
     assert messenger.to(U)[-1]["file"] == "Промпты для мини-продукта — бесплатно.pdf"
     assert db.get_quiz(U, KEY)["step"] == 3 and db.get_quiz(U, "mama") is None
@@ -827,6 +832,7 @@ def test_config_by_quiz_without_quiz_needs_text(tmp_path):
 def _card_funnel(root, click, db, messenger):
     shutil.copytree(ROOT / "files" / "plan2027" / "cards", root / "files" / "plan2027" / "cards")
     cat2 = load_catalog(ROOT / "products.yaml", root)
+    cat2.get(KEY).quiz.texts.pop("btn_next", None)   # здесь проверяем карточку и выдачу подряд
     assert all(t.card and t.card.exists for t in cat2.get(KEY).types)
     return Funnel(click, cat2, db, messenger, clock=Clock(dt(2026, 11, 29, 14)))
 
@@ -888,3 +894,67 @@ def test_lead_and_paid_files_have_covers():
     p = cat2.get(KEY)
     for spec in [p.lead_magnet, p.paid, p.paid_extra[0]]:
         assert spec.thumb and spec.thumb.is_file() and spec.thumb.stat().st_size < 200_000
+
+
+# ---------------------------------------------------------------- 05.12.2026: обложка теста и продажа по шагам
+
+
+def _step_funnel(root, click, db, messenger, cover: bool = True):
+    """Настоящий products.yaml как есть: с обложкой теста и кнопкой шага под PDF (btn_next)."""
+    if cover:
+        (root / "files" / "plan2027").mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / "files" / "plan2027" / "quiz_cover.jpg", root / "files" / "plan2027" / "quiz_cover.jpg")
+    cat2 = load_catalog(ROOT / "products.yaml", root)
+    return Funnel(click, cat2, db, messenger, clock=Clock(dt(2026, 11, 29, 14)))
+
+
+async def test_quiz_intro_with_cover_photo(root, click, db, messenger):
+    fn = _step_funnel(root, click, db, messenger)
+    await fn.start(U, "user", "Аня", KEY)
+    [w] = messenger.to(U)
+    assert w["type"] == "photo" and w["file"] == "quiz_cover.jpg"
+    assert w["text"].startswith(INTRO) and cbs(w) == ["qs:plan2027"]
+
+
+async def test_quiz_intro_without_cover_file_is_text(root, click, db, messenger):
+    fn = _step_funnel(root, click, db, messenger, cover=False)
+    await fn.start(U, "user", "Аня", KEY)
+    [w] = messenger.to(U)
+    assert w["type"] == "text" and w["text"].startswith(INTRO)
+
+
+async def test_result_then_step_button_then_offer(root, click, db, messenger):
+    """Тип → PDF с кнопкой «Как не слиться в этот раз» → продажа только по нажатию."""
+    fn = _step_funnel(root, click, db, messenger, cover=False)
+    await begin(fn)
+    await answer(fn, db, answers_for(3, 5, 2, 1))
+    msgs = messenger.to(U)
+    assert [m["type"] for m in msgs][-2:] == ["text", "file"]          # диагноз и PDF, продажи пока нет
+    pdf = msgs[-1]
+    assert labels(pdf) == [["Как не слиться в этот раз 🎯"]] and cbs(pdf) == ["qo:plan2027"]
+    assert "как не слиться в этот раз" in pdf["caption"] and "990" not in pdf["caption"]
+    assert db.one("SELECT magnet_sent FROM leads WHERE tg_id=?", (U,))["magnet_sent"] == 1
+
+    await fn.quiz_offer(U, KEY, None)
+    sale = messenger.to(U)[-1]
+    assert sale["text"].startswith(OFFER_HEAD) and sale["text"].endswith(BUY_END)
+    assert labels(sale) == [["Посмотреть, что внутри"], [f"Оплатить — {PRICE}"]]
+    assert db.has_event(U, KEY, "quiz_next")
+
+
+async def test_step_button_before_result_does_nothing(root, click, db, messenger):
+    fn = _step_funnel(root, click, db, messenger, cover=False)
+    await begin(fn)
+    n = len(messenger.to(U))
+    await fn.quiz_offer(U, KEY, None)
+    assert len(messenger.to(U)) == n
+
+
+async def test_step_button_after_purchase_no_offer(root, click, db, messenger):
+    fn = _step_funnel(root, click, db, messenger, cover=False)
+    await begin(fn)
+    await answer(fn, db, answers_for(3, 5, 2, 1))
+    pay(db)
+    n = len(messenger.to(U))
+    await fn.quiz_offer(U, KEY, None)
+    assert all("Оплатить" not in str(labels(m)) for m in messenger.to(U)[n:])
