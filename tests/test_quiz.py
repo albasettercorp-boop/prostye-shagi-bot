@@ -619,7 +619,7 @@ async def test_course_by_link_has_no_quiz(fn, messenger, db):
     await tick(fn, 1440)
     [d] = messenger.to(U)
     assert d["text"].startswith("Промпты попробовал?")
-    assert labels(d) == [[f"Только гайд «20 форматов мини-продуктов» — {rub(1990)}"], ["Гайд + планер 2027 — 2 190 ₽ (вместо 2 980)"], ["Не напоминать"]]
+    assert labels(d) == [[f"Только гайд «20 форматов» — {rub(1990)}"], ["Гайд + планер 2027 — 2 190 ₽ (вместо 2 980)"], ["Не напоминать"]]
     assert not any(c.startswith(("type:", "q", "look:")) for c in cbs(d))
     assert db.get_quiz(U, "mama") is None and await fn.quiz_start(U, "mama") is None
 
@@ -743,7 +743,7 @@ async def test_stats_quiz(fn, messenger, db):
 
 async def test_stats_without_quiz_product(fn):
     s = fn.stats_text()
-    mama = s.split("гайд «20 форматов мини-продуктов» (mama)")[1].split("\n\n")[0]
+    mama = s.split("гайд «20 форматов» (mama)")[1].split("\n\n")[0]
     assert "Самотест" not in mama
 
 
