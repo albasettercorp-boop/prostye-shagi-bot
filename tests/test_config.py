@@ -22,7 +22,7 @@ def test_shipped_products_yaml_is_valid():
     assert mama.price == 1990   # гайд «20 форматов» (Владимир поднял 03.12.2026)
     assert slogi.price == 990
     # 04.12.2026: доп. продажи v2 — комплект только у гайда (+200 ₽ за планер, с объяснением), разовые после оплаты
-    assert mama.bundle.with_key == "plan2027" and mama.bundle.price == 2480 and "чтобы не бросить" in mama.bundle.pitch
+    assert mama.bundle.with_key == "plan2027" and mama.bundle.price == 2480 and "не бросишь" in mama.bundle.pitch
     assert plan.bundle is None and slogi.bundle is None
     assert (mama.upsell.product_key, mama.upsell.price) == ("plan2027", 490)
     assert (plan.upsell.product_key, plan.upsell.price) == ("mama", 1490)
