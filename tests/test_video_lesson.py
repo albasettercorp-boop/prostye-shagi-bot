@@ -89,3 +89,12 @@ def test_video_must_be_mp4(tmp_path):
     yml.write_text(_yaml_with_video().replace("mama_video.mp4", "mama_video.mov"), encoding="utf-8")
     with pytest.raises(ConfigError, match="mp4"):
         load_catalog(yml, tmp_path)
+
+
+def test_shipped_video_has_size_and_cover():
+    """05.12.2026: без width/height iPhone показывал урок 16:9 квадратом, «сжатым» по ширине."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    cat = load_catalog(root / "products.yaml", root)
+    v = cat.get("mama").video
+    assert (v.width, v.height) == (1920, 1080) and v.duration and v.thumb and v.thumb.is_file()

@@ -152,6 +152,12 @@ class TelegramMessenger:
             log.error("Видео %s недоступно: %r", spec.path, e)
             return ERROR
         key = f"video:{spec.path}"
+        thumb = spec.thumb if spec.thumb and spec.thumb.is_file() else None
+        dims = {k: v for k, v in (("width", spec.width), ("height", spec.height), ("duration", spec.duration)) if v}
+        if dims or thumb:   # размеры и обложка хранятся с загруженным файлом: сменились — грузим заново
+            key += f"|{spec.width}x{spec.height}x{spec.duration}"
+            if thumb:
+                key += f"|thumb:{thumb.stat().st_mtime:.0f}"
         markup = to_markup(keyboard)
         cached = self.db.get_file_id(key, st.st_size, st.st_mtime)
         if cached:
@@ -162,8 +168,9 @@ class TelegramMessenger:
             self.db.drop_file_id(key)
         status, msg = await self._call(tg_id, self.bot.send_video, chat_id=tg_id,
                                        video=FSInputFile(spec.path, filename=spec.filename),
+                                       thumbnail=FSInputFile(thumb, filename=thumb.name) if thumb else None,
                                        caption=caption or None, reply_markup=markup, supports_streaming=True,
-                                       request_timeout=600)
+                                       request_timeout=600, **dims)
         if status == OK and msg is not None and getattr(msg, "video", None):
             self.db.put_file_id(key, st.st_size, st.st_mtime, msg.video.file_id)
         return status
