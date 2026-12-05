@@ -617,7 +617,12 @@ async def test_course_by_link_has_no_quiz(fn, messenger, db):
     await fn.consent_given(U, "mama")
     f1 = messenger.to(U)[-1]
     assert f1["type"] == "file" and f1["file"] == "Промпты для мини-продукта — бесплатно.pdf"
-    assert labels(f1) == [[f"Забрать гайд за {rub(1990)}"]]
+    assert labels(f1) == [["Как дойти до первой оплаты 💰"]] and cbs(f1) == ["mo:mama"]
+    assert "1 990" not in f1["caption"] and len(f1["caption"]) < 200          # подарок без продажи
+    await fn.magnet_offer(U, "mama")
+    o = messenger.to(U)[-1]
+    assert o["text"].startswith("<b>Гайд «20 форматов»</b>") and rub(1990) in o["text"]
+    assert labels(o) == [[f"Забрать гайд за {rub(1990)}"]] and cbs(o) == ["buy:mama"]
     jobs = db.q("SELECT product_key, step FROM scheduled WHERE tg_id=? ORDER BY step", (U,))
     assert [(r["product_key"], r["step"]) for r in jobs] == [("mama", 0)]
     messenger.clear()
