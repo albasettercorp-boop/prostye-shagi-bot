@@ -612,9 +612,16 @@ class Funnel:
         # Кнопка перед файлом: везде в режиме click, а у продукта с texts.btn_get — и в режиме notice
         # (слоги: «боль + [Забрать ходилку]» → файл). Подпись кнопки продукта важнее общей.
         btn_get = self.ptext(product, "btn_get")
-        if product.video and not (lead and lead["magnet_sent"]):
+        if product.video:
             # Видео-урок: ролик с подписью (welcome) и кнопкой «Досмотрел» → лид-магнит.
-            kb = [[Button(btn_get, callback=f"get:{key}")]]
+            # Пришёл по ссылке снова (промпты уже были) — урок всё равно показываем (05.12.2026, Владимир:
+            # «со второго аккаунта урока нет»), а под ним сразу кнопка гайда: промпты уже выше в чате.
+            if lead and lead["magnet_sent"]:
+                kb = [[Button(self.ptext(product, "btn_more")
+                              or self.common("btn_more", short=product.short, price=rub(product.price))
+                              or "Полная версия", callback=f"buy:{key}")]]
+            else:
+                kb = [[Button(btn_get, callback=f"get:{key}")]]
             caption = product.video.caption or self.ptext(product, "welcome").rstrip()
             if product.video.exists:
                 res = await self.m.send_video(tg_id, product.video, caption, kb)
