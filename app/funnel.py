@@ -720,8 +720,16 @@ class Funnel:
             or self.common("btn_more", short=product.short, price=rub(product.price)) or "Полная версия",
             callback=f"buy:{product.key}",
         )]]
+        step = self.ptext(product, "btn_magnet_next").strip()
+        if step and self.ptext(product, "magnet_offer").strip() and self.ptext(product, "magnet_caption_next").strip():
+            # Подарок и продажа — разными сообщениями: под файлом короткая подпись и кнопка шага,
+            # оффер приходит только по нажатию (magnet_offer). С телефона одно длинное сообщение не читают.
+            caption = self.ptext(product, "magnet_caption_next").rstrip()
+            kb = [[Button(step, callback=f"mo:{product.key}")]]
+        else:
+            caption = product.lead_magnet.caption if product.lead_magnet else ""
         if product.lead_magnet and product.lead_magnet.exists:
-            res = await self.m.send_file(tg_id, product.lead_magnet, product.lead_magnet.caption, kb)
+            res = await self.m.send_file(tg_id, product.lead_magnet, caption, kb)
         else:
             if product.lead_magnet:
                 log.warning("Нет файла лид-магнита: %s", product.lead_magnet.path)
@@ -731,6 +739,27 @@ class Funnel:
             self.db.mark_magnet_sent(tg_id, product.key)
         if first_time:
             self.schedule_followups(tg_id, product, now)
+
+    async def magnet_offer(self, tg_id: int, key: str, message_id: int | None = None) -> str | None:
+        """Кнопка шага под бесплатным файлом (texts.btn_magnet_next) → короткий оффер (texts.magnet_offer)
+        с кнопкой покупки. Кнопку под файлом снимаем, чтобы второй раз не нажимали."""
+        product = self.catalog.get(key)
+        if not product:
+            return None
+        if not product.is_on_sale(self.today()):
+            await self._unavailable(tg_id, product)
+            return None
+        self.db.log_event(tg_id, key, "magnet_next", self.now())
+        if message_id:
+            await self._strip_keyboard(tg_id, message_id)
+        kb = [[Button(
+            self.ptext(product, "btn_more")
+            or self.common("btn_more", short=product.short, price=rub(product.price)) or "Полная версия",
+            callback=f"buy:{product.key}",
+        )]]
+        res = await self.m.send_text(tg_id, self.ptext(product, "magnet_offer").rstrip(), kb)
+        self._send_result(tg_id, res)
+        return None
 
     def _local_ts(self, d: date, at: tuple[int, int]) -> float:
         return datetime(d.year, d.month, d.day, at[0], at[1], tzinfo=self.tz).timestamp()
