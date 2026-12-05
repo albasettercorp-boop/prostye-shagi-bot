@@ -282,6 +282,9 @@ class FileSpec:
     filename: str
     caption: str = ""
     thumb: Path | None = None   # обложка файла в чате (JPEG ≤ 320×320, до 200 КБ) — вместо серого значка PDF
+    width: int | None = None    # видео: размер кадра и длительность — без них Telegram на iPhone
+    height: int | None = None   # показывал ролик 16:9 квадратом, «сжатым» по ширине (05.12.2026)
+    duration: int | None = None
 
     @property
     def exists(self) -> bool:
@@ -650,8 +653,17 @@ def _file(raw: dict | None, where: str, root: Path) -> FileSpec | None:
             thumb = root / thumb
         if thumb.suffix.lower() not in (".jpg", ".jpeg"):
             raise ConfigError(f"{where}.thumb: обложка файла — только .jpg (так требует Telegram), сейчас: {raw['thumb']!r}")
+    dims = {}
+    for k in ("width", "height", "duration"):
+        if raw.get(k) is not None:
+            try:
+                dims[k] = int(raw[k])
+            except (TypeError, ValueError) as e:
+                raise ConfigError(f"{where}.{k}: целое число") from e
+            if dims[k] <= 0:
+                raise ConfigError(f"{where}.{k}: больше нуля")
     return FileSpec(path=p, filename=str(raw.get("filename") or p.name), caption=str(raw.get("caption") or ""),
-                    thumb=thumb)
+                    thumb=thumb, **dims)
 
 
 def _photo(raw: Any, where: str, root: Path) -> FileSpec:
@@ -825,6 +837,8 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
                 raise ConfigError(f"{where}.video: нужна texts.btn_get — кнопка под роликом («Досмотрел»)")
             if visible_len(video.caption) > 1024:
                 raise ConfigError(f"{where}.video.caption: подпись длиннее 1024 знаков")
+            if (video.width is None) != (video.height is None):
+                raise ConfigError(f"{where}.video: width и height задаются вместе")
 
         title = str(raw["title"])
         products[key] = Product(
