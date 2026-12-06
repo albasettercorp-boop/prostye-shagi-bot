@@ -24,6 +24,21 @@ if [ -f /etc/systemd/system/tg-tunnel.service ] && [[ "$(envval TG_PROXY)" == so
   fi
 fi
 
+# Основной прокси перестал пускать в Telegram, а запасной (TG_PROXY_BACKUP) пускает — меняем их местами.
+MAIN=$(envval TG_PROXY); BACKUP=$(envval TG_PROXY_BACKUP)
+if [ -n "$MAIN" ] && [ -n "$BACKUP" ] && [[ "$MAIN" != socks5://127.0.0.1:* ]] \
+   && ! tg_reach "$MAIN" && ! { sleep 10; tg_reach "$MAIN"; }; then
+  if tg_reach "$BACKUP"; then
+    cp -p "$APP/.env" "$APP/.env.bak-$(date +%Y%m%d-%H%M%S)"
+    setenv TG_PROXY "$BACKUP"; setenv TG_PROXY_BACKUP "$MAIN"
+    chmod 600 "$APP/.env"; chown "$APP_USER:$APP_USER" "$APP/.env"
+    if restart_and_wait; then fixed+="основной прокси перестал пускать в Telegram — переключил бота на запасной, работает. Замените сломанный: bash $APP/deploy/set_proxy.sh zapas. "
+    else fixed+="основной прокси закрыт, переключил на запасной, но бот не поднялся — нужна проверка. "; fi
+  else
+    fixed+="Telegram недоступен ни через основной, ни через запасной прокси. "
+  fi
+fi
+
 active_since=$(date -d "$(systemctl show -p ActiveEnterTimestamp --value "$SVC")" +%s 2>/dev/null || echo "$NOW")
 hb=$(cat "$APP/data/heartbeat" 2>/dev/null || echo 0)
 reason=""

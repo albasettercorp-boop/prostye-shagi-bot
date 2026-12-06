@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import html
 import logging
+import time
 from pathlib import Path
 
 from aiohttp import web
@@ -131,6 +132,24 @@ async def health(request: web.Request) -> web.Response:
     return web.Response(text="ok")
 
 
+HEARTBEAT_MAX_AGE_SEC = 360
+
+
+async def health_telegram(request: web.Request) -> web.Response:
+    """Для внешнего монитора (UptimeRobot и т. п.): 200 — бот недавно достучался до Telegram, 503 — нет.
+    Отметку раз в минуту пишет сам бот (data/heartbeat). Если бот упал целиком, сайт не ответит вовсе —
+    монитор это тоже увидит."""
+    funnel = request.app[FUNNEL_KEY]
+    hb = Path(funnel.s.db_path).parent / "heartbeat"
+    try:
+        age = time.time() - int(hb.read_text().strip())
+    except (OSError, ValueError):
+        return web.Response(status=503, text="no heartbeat")
+    if age > HEARTBEAT_MAX_AGE_SEC:
+        return web.Response(status=503, text=f"telegram lost {int(age)}s ago")
+    return web.Response(text="ok")
+
+
 def build_app(funnel: Funnel, public_dir: Path | None = None) -> web.Application:
     app = web.Application(client_max_size=256 * 1024)
     app[FUNNEL_KEY] = funnel
@@ -145,6 +164,7 @@ def build_app(funnel: Funnel, public_dir: Path | None = None) -> web.Application
     app.router.add_get("/yookassa/return", yk_return)
     app.router.add_get("/pay/{token}", pay_redirect)
     app.router.add_get("/health", health)
+    app.router.add_get("/health/telegram", health_telegram)
 
     # Папка public/ — для страницы-витрины, оферты и политики (их готовит агент Robokassa).
     if public_dir and public_dir.is_dir():

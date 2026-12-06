@@ -23,6 +23,17 @@ tg_notify() {  # сообщение админам бота в Telegram (чер�
   done
 }
 
+tg_reach() {  # tg_reach "<прокси или пусто>" — 0, если через него открывается api.telegram.org
+  local p=${1/socks5:\/\//socks5h://}
+  [[ "$(curl --noproxy '' -sS -m 20 ${p:+-x "$p"} -o /dev/null -w '%{http_code}' https://api.telegram.org/ 2>/dev/null)" =~ ^[23] ]]
+}
+
+setenv() {  # setenv ИМЯ значение — заменить строку в .env (или добавить)
+  sed -i "/^[[:space:]]*$1=/d" "$APP/.env"
+  [ -n "$(tail -c1 "$APP/.env")" ] && echo >> "$APP/.env"
+  printf '%s=%s\n' "$1" "$2" >> "$APP/.env"
+}
+
 restart_and_wait() {  # 0 — бот полностью поднялся (Telegram + HTTP) и не упал в течение 8 с
   local T i
   T=$(date '+%Y-%m-%d %H:%M:%S')
