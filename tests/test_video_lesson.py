@@ -92,9 +92,10 @@ def test_video_must_be_mp4(tmp_path):
 
 
 def test_shipped_video_has_size_and_cover():
-    """05.12.2026: без width/height iPhone показывал урок 16:9 квадратом, «сжатым» по ширине."""
+    """05.12.2026: без width/height iPhone показывал урок квадратом. 17.12.2026: урок v2 вертикальный;
+    обложка приходит вместе с роликом от Продакшна и кладётся на сервер."""
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent
     cat = load_catalog(root / "products.yaml", root)
     v = cat.get("mama").video
-    assert (v.width, v.height) == (1920, 1080) and v.duration and v.thumb and v.thumb.is_file()
+    assert v.width and v.height and v.duration and v.thumb   # обложку кладут на сервер вместе с уроком
