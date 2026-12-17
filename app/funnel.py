@@ -769,7 +769,13 @@ class Funnel:
             if res == OK:
                 self.db.mark_magnet_sent(tg_id, key)
                 self.schedule_followups(tg_id, product, self.now())
-        caption = self.ptext(product, "bonus_caption").rstrip()
+        if await self._send_bonus(tg_id, product, self.ptext(product, "bonus_caption").rstrip()) == BLOCKED:
+            return
+        await self._send_offer(tg_id, product)
+
+    async def _send_bonus(self, tg_id: int, product: Product, caption: str) -> str | None:
+        """bonus_files; подпись — у первого файла. Файлов нет на сервере — сообщение «скоро появится»."""
+        res = None
         for spec in product.bonus_files:
             if not spec.exists:
                 log.warning("Нет бесплатного файла после урока: %s", spec.path)
@@ -778,10 +784,10 @@ class Funnel:
             caption = ""
             self._send_result(tg_id, res)
             if res == BLOCKED:
-                return
-        if caption and product.bonus_files:   # файлов ещё нет на сервере — хотя бы текст
-            await self.m.send_text(tg_id, self.common("file_missing") or "Файл скоро появится здесь.")
-        await self._send_offer(tg_id, product)
+                return res
+        if res is None and product.bonus_files:
+            res = await self.m.send_text(tg_id, self.common("file_missing") or "Файл скоро появится здесь.")
+        return res
 
     async def _send_offer(self, tg_id: int, product: Product) -> None:
         """Шаг 4: настоящие страницы гайда (альбом, один раз на человека) + оффер с одной кнопкой покупки."""
@@ -1253,6 +1259,14 @@ class Funnel:
                 return "skipped"
             kb.append([Button(self.common("btn_stop") or "Не напоминать", callback=f"stop:{key}")])
             text = text or self.followup_text(product, fu)
+            if (product.flow == "magnet_first" and job["step"] == 0 and product.bonus_files
+                    and not self.db.has_event(tg_id, key, "lesson_watched")
+                    and not self.db.has_event(tg_id, key, "bonus_late")):
+                # Урок не досмотрела — обещанные промпты всё равно отдаём, перед первым дожимом (17.12.2026)
+                if await self._send_bonus(tg_id, product, self.ptext(product, "bonus_late_caption").rstrip()
+                                          or self.ptext(product, "bonus_caption").rstrip()) == BLOCKED:
+                    return "failed"
+                self.db.log_event(tg_id, key, "bonus_late", now)
             res = None
             if fu.photo and fu.photo.exists:
                 res = await self.m.send_photo(tg_id, fu.photo, text, kb)

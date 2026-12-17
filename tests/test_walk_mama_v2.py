@@ -88,14 +88,16 @@ async def test_walk_no_click(fn, messenger, db):
     messenger.clear()
     fn.clock.advance(hours=25)
     await fn.process_due()
-    show("6. Не нажала ничего, через 24 ч", messenger.to(U))
-    assert "Ты успела сделать «Вскрытие»?" in texts(messenger.to(U))
+    m = messenger.to(U)
+    show("6. Не нажала ничего, через 24 ч", m)
+    assert m[0]["file"] == "Промпты для мини-продукта — бесплатно.pdf" and "вдруг урок не досмотрела" in m[0]["caption"]
+    assert "Ты успела сделать «Вскрытие»?" in m[1]["text"]
     messenger.clear()
     fn.clock.advance(hours=48)
     await fn.process_due()
     m = messenger.to(U)
     show("7. Через 72 ч", m)
-    assert m and m[0]["type"] == "photo" and "таблица 20 форматов" in m[0]["text"]
+    assert [x["type"] for x in m] == ["photo"] and "таблица 20 форматов" in m[0]["text"]   # промпты второй раз не шлём
 
     messenger.clear()
     await fn.start(U, "anna", "Анна", "mama-g")
@@ -111,3 +113,12 @@ async def test_walk_buy_from_lesson(fn, messenger):
     m = messenger.to(U)
     show("9. «Хочу гайд» под уроком, без просмотра", m)
     assert [x["type"] for x in m] == ["album", "text"]
+
+
+async def test_walk_watched_no_late_bonus(fn, messenger):
+    await fn.start(U, "anna", "Анна", "mama")
+    await fn.consent_given(U, "mama")
+    messenger.clear()
+    fn.clock.advance(hours=25)
+    await fn.process_due()
+    assert [x["type"] for x in messenger.to(U)] == ["text"]      # посмотрела — промпты уже были, только дожим
