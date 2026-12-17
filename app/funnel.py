@@ -612,6 +612,9 @@ class Funnel:
         # Кнопка перед файлом: везде в режиме click, а у продукта с texts.btn_get — и в режиме notice
         # (слоги: «боль + [Забрать ходилку]» → файл). Подпись кнопки продукта важнее общей.
         btn_get = self.ptext(product, "btn_get")
+        if product.flow == "magnet_first":
+            await self._magnet_first_entry(tg_id, product, bool(lead and lead["magnet_sent"]), is_new)
+            return
         if product.video:
             # Видео-урок: ролик с подписью (welcome) и кнопкой «Досмотрел» → лид-магнит.
             # Пришёл по ссылке снова (промпты уже были) — урок всё равно показываем (05.12.2026, Владимир:
@@ -695,12 +698,101 @@ class Funnel:
         # aiogram обрабатывает апдейты параллельно: без замка двойное нажатие «Получить файл»
         # отправляло самотест дважды. Нажатие позже минуты — человек просит файл снова, присылаем.
         async with self._consent_locks.setdefault((tg_id, key), asyncio.Lock()):
+            if product.flow == "magnet_first":
+                await self._lesson_watched(tg_id, product)
+                return
             lead = self.db.one("SELECT magnet_sent FROM leads WHERE tg_id=? AND product_key=?", (tg_id, key))
             last = self.db.last_event_at(tg_id, "consent")
             if lead and lead["magnet_sent"] and last is not None and self.now() - last < CONSENT_REPEAT_SEC:
                 return
             self.db.log_event(tg_id, key, "consent", self.now())
             await self.send_magnet(tg_id, product, first_time=True, skip_welcome=True)
+
+    # ---- flow: magnet_first (бесплатник v2, 17.12.2026)
+    def buy_button(self, product: Product) -> Button:
+        return Button(self.ptext(product, "btn_more")
+                      or self.common("btn_more", short=product.short, price=rub(product.price))
+                      or "Полная версия", callback=f"buy:{product.key}")
+
+    async def _magnet_first_entry(self, tg_id: int, product: Product, magnet_was_sent: bool, is_new: bool) -> None:
+        """/start: подарок сразу, без условий; через lesson_delay_sec — урок с кнопками «Посмотрела» и «купить».
+        Подарок уже был — сразу оффер (шаг 4), урок и файлы повторно не шлём."""
+        if magnet_was_sent:
+            self.db.log_event(tg_id, product.key, "start_repeat_offer", self.now())
+            await self._send_offer(tg_id, product)
+            return
+        res = await self._send_lead_file(tg_id, product, self.ptext(product, "magnet_caption").rstrip())
+        if res == BLOCKED:
+            return
+        if res == OK:
+            self.db.mark_magnet_sent(tg_id, product.key)
+        self.schedule_followups(tg_id, product, self.now())
+        if product.lesson_delay_sec:
+            await asyncio.sleep(product.lesson_delay_sec)
+        kb = [[Button(self.ptext(product, "btn_get"), callback=f"get:{product.key}")], [self.buy_button(product)]]
+        caption = product.video.caption or self.ptext(product, "welcome").rstrip()
+        if product.video.exists:
+            res = await self.m.send_video(tg_id, product.video, caption, kb)
+            if res != ERROR:
+                self._send_result(tg_id, res)
+                return
+            log.error("Видео-урок %s не ушло — отправляю текст с кнопками", product.video.path)
+        else:
+            log.warning("Нет файла видео-урока: %s", product.video.path)
+        res = await self.m.send_text(tg_id, caption, kb)
+        self._send_result(tg_id, res)
+
+    async def _send_lead_file(self, tg_id: int, product: Product, caption: str, kb: Keyboard | None = None) -> str:
+        if product.lead_magnet and product.lead_magnet.exists:
+            res = await self.m.send_file(tg_id, product.lead_magnet, caption, kb)
+        else:
+            if product.lead_magnet:
+                log.warning("Нет файла лид-магнита: %s", product.lead_magnet.path)
+            res = await self.m.send_text(tg_id, self.common("file_missing") or "Файл скоро появится здесь.", kb)
+        self._send_result(tg_id, res)
+        return res
+
+    async def _lesson_watched(self, tg_id: int, product: Product) -> None:
+        """«Посмотрела ✅» → ещё файлы (bonus_files, первый с подписью texts.bonus_caption) → оффер.
+        Двойное нажатие в течение минуты — игнорируем. Подарка ещё нет (кнопка из старого сообщения) — сначала он."""
+        key = product.key
+        last = self.db.last_event_at(tg_id, "lesson_watched")
+        if last is not None and self.now() - last < CONSENT_REPEAT_SEC:
+            return
+        self.db.log_event(tg_id, key, "lesson_watched", self.now())
+        lead = self.db.one("SELECT magnet_sent FROM leads WHERE tg_id=? AND product_key=?", (tg_id, key))
+        if not (lead and lead["magnet_sent"]):
+            self.db.add_lead(tg_id, key, self.now())
+            res = await self._send_lead_file(tg_id, product, self.ptext(product, "magnet_caption").rstrip())
+            if res == BLOCKED:
+                return
+            if res == OK:
+                self.db.mark_magnet_sent(tg_id, key)
+                self.schedule_followups(tg_id, product, self.now())
+        caption = self.ptext(product, "bonus_caption").rstrip()
+        for spec in product.bonus_files:
+            if not spec.exists:
+                log.warning("Нет бесплатного файла после урока: %s", spec.path)
+                continue
+            res = await self.m.send_file(tg_id, spec, spec.caption or caption)
+            caption = ""
+            self._send_result(tg_id, res)
+            if res == BLOCKED:
+                return
+        if caption and product.bonus_files:   # файлов ещё нет на сервере — хотя бы текст
+            await self.m.send_text(tg_id, self.common("file_missing") or "Файл скоро появится здесь.")
+        await self._send_offer(tg_id, product)
+
+    async def _send_offer(self, tg_id: int, product: Product) -> None:
+        """Шаг 4: настоящие страницы гайда (альбом, один раз на человека) + оффер с одной кнопкой покупки."""
+        kb = await self._can_buy(tg_id, product, lambda t, p, o: [[self.buy_button(p)]])
+        if kb is None:
+            return
+        if await self.send_preview_album(tg_id, product) == BLOCKED:
+            return
+        self.db.log_event(tg_id, product.key, "offer", self.now())
+        res = await self.m.send_text(tg_id, self.ptext(product, "magnet_offer").rstrip(), kb)
+        self._send_result(tg_id, res)
 
     async def send_magnet(self, tg_id: int, product: Product, first_time: bool,
                           skip_welcome: bool = False) -> None:

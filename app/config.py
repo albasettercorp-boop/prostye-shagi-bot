@@ -60,6 +60,9 @@ QUIZ_STATES = ("not_started", "in_progress", "done")   # варианты дож
 SALE_NOTE_RESERVE = 100
 
 
+FLOWS = ("", "magnet_first")
+
+
 class ConfigError(Exception):
     pass
 
@@ -519,6 +522,12 @@ class Product:
     paid_extra: list[FileSpec] = field(default_factory=list)  # доп. файлы после основного (форматы, бонусы)
     types: list[ProductType] = field(default_factory=list)    # кнопки «мой тип» (texts.type_<key>)
     preview_album: PreviewAlbum | None = None                 # альбом превью перед экраном оплаты
+    # flow: magnet_first (бесплатник v2, 17.12.2026): /start → сразу лид-магнит (texts.magnet_caption) →
+    # через lesson_delay_sec — урок с кнопками texts.btn_get («Посмотрела») и «купить» → по «Посмотрела» —
+    # bonus_files и оффер (альбом preview_album один раз + texts.magnet_offer + кнопка покупки).
+    flow: str = ""
+    lesson_delay_sec: float = 4
+    bonus_files: list[FileSpec] = field(default_factory=list)
     quiz: Quiz | None = None                                  # самотест кнопками в боте вместо выдачи PDF на /start
     care_start: date | None = None  # день 1 отсчёта after_days, если куплено раньше этой даты
     followups: list[Followup] = field(default_factory=list)
@@ -840,6 +849,31 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
             if (video.width is None) != (video.height is None):
                 raise ConfigError(f"{where}.video: width и height задаются вместе")
 
+        flow = str(raw.get("flow") or "").strip()
+        if flow not in FLOWS:
+            raise ConfigError(f"{where}.flow: {' или '.join(x for x in FLOWS if x)}, сейчас: {flow!r}")
+        bonus_files = []
+        for j, ex in enumerate(raw.get("bonus_files") or []):
+            spec = _file(ex, f"{where}.bonus_files[{j}]", root)
+            if spec:
+                bonus_files.append(spec)
+        if flow == "magnet_first":
+            if not video or not raw.get("lead_magnet"):
+                raise ConfigError(f"{where}.flow: magnet_first — нужны video и lead_magnet")
+            if quiz:
+                raise ConfigError(f"{where}.flow: magnet_first не сочетается с quiz")
+            for name in ("magnet_caption", "magnet_offer"):
+                if not texts.get(name, "").strip():
+                    raise ConfigError(f"{where}.flow: magnet_first — нужна texts.{name}")
+        elif bonus_files:
+            raise ConfigError(f"{where}.bonus_files: только вместе с flow: magnet_first")
+        try:
+            lesson_delay = float(raw.get("lesson_delay_sec", 4))
+        except (TypeError, ValueError) as e:
+            raise ConfigError(f"{where}.lesson_delay_sec: число секунд") from e
+        if not 0 <= lesson_delay <= 30:
+            raise ConfigError(f"{where}.lesson_delay_sec: от 0 до 30 секунд")
+
         title = str(raw["title"])
         products[key] = Product(
             key=key,
@@ -858,6 +892,9 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
             followups=followups,
             types=types,
             preview_album=preview_album,
+            flow=flow,
+            lesson_delay_sec=lesson_delay,
+            bonus_files=bonus_files,
             quiz=quiz,
             bundle=bundle,
             upsell=upsell,
@@ -1159,6 +1196,7 @@ def missing_files(catalog: Catalog) -> list[str]:
     for p in catalog.products.values():
         specs = [("лид-магнит", p.lead_magnet), ("платный файл", p.paid), ("видео-урок", p.video)]
         specs += [("доп. платный файл", x) for x in p.paid_extra]
+        specs += [("бесплатный файл после урока", x) for x in p.bonus_files]
         if p.preview_album:
             specs += [("фото альбома превью", x) for x in p.preview_album.photos]
         specs += [("фото дожима", f.photo) for f in p.followups if f.photo]
