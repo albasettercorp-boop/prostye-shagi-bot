@@ -189,13 +189,12 @@ products:
     lesson_delay_sec: 4
     video:
       # Урок v2 в стиле «бумага» (Продакшн). Владимир 17.12: временный v4.5 не ставим, бот выкладываем вместе с v2.
-      # Когда придёт файл — поправить width/height/duration по нему и положить обложку (кадр без сумм).
-      file: files/mama/urok_v2.mp4                # в git не лежит, кладётся на сервер руками
+      file: files/mama/urok_v2.mp4                # в git не лежит, кладётся на сервер руками (Продакшн, 17.12)
       filename: Бесплатный урок — мини-продукт.mp4
-      thumb: files/mama/urok_v2_thumb.jpg
-      width: 1080
-      height: 1920
-      duration: 120
+      thumb: files/mama/urok_v2_thumb.jpg         # без сумм
+      width: 1920
+      height: 1080
+      duration: 108
       caption: |
         А вот короткий урок: как я из этого собрала продукт, где взяла оплату и как он продаётся без моего лица.
 
