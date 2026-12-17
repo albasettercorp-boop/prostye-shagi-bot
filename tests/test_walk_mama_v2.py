@@ -49,7 +49,7 @@ async def test_walk_buyer(fn, messenger, db):
     m = messenger.to(U)
     show("1. /start по ссылке mama-a", m)
     assert [x["type"] for x in m] == ["file", "video"]
-    assert m[0]["file"].startswith("Промпт «Вскрытие»") and m[0]["kb"] == []
+    assert m[0]["file"].startswith("Промпт_Вскрытие") and m[0]["kb"] == []
     assert [b.callback for r in m[1]["kb"] for b in r] == ["get:mama", "buy:mama"]
     assert db.q("SELECT 1 FROM events WHERE tg_id=? AND event='src:a'", (U,))
 
