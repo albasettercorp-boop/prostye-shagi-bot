@@ -621,7 +621,7 @@ async def test_course_by_link_has_no_quiz(fn, messenger, db):
     messenger.clear()
     await fn.consent_given(U, "mama")
     o = messenger.to(U)[-1]
-    assert o["text"].startswith("Если хочешь пройти весь путь целиком") and rub(1990) in o["text"]
+    assert o["text"].startswith("Тема у тебя уже есть") and rub(1990) in o["text"]
     assert labels(o) == [[f"Хочу гайд — {rub(1990)}"]] and cbs(o) == ["buy:mama"]
     jobs = db.q("SELECT product_key, step FROM scheduled WHERE tg_id=? ORDER BY step", (U,))
     assert [(r["product_key"], r["step"]) for r in jobs] == [("mama", 0), ("mama", 1)]
@@ -664,7 +664,7 @@ async def test_planner_quiz_does_not_disturb_course(fn, messenger, db):
     await fn.start(U, "user", "Аня", "mama")
     assert "короткий урок" in messenger.to(U)[-1]["text"] and cbs(messenger.to(U)[-1]) == ["get:mama", "buy:mama"]
     await fn.consent_given(U, "mama")
-    assert messenger.to(U)[-1]["text"].startswith("Если хочешь пройти весь путь целиком")
+    assert messenger.to(U)[-1]["text"].startswith("Тема у тебя уже есть")
     assert db.get_quiz(U, KEY)["step"] == 3 and db.get_quiz(U, "mama") is None
     await fn.handle_text(U, "user", "Аня", "да")                 # «да» — ответ в тест планера, курс не трогает
     assert db.get_quiz(U, KEY)["answers"] == "".join(map(str, vals[:4]))
