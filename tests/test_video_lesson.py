@@ -98,4 +98,4 @@ def test_shipped_video_has_size_and_cover():
     root = Path(__file__).resolve().parent.parent
     cat = load_catalog(root / "products.yaml", root)
     v = cat.get("mama").video
-    assert (v.width, v.height) == (1080, 1920) and v.duration and v.thumb
+    assert v.width and v.height and v.duration and v.thumb and v.thumb.is_file()

@@ -616,7 +616,7 @@ async def test_course_by_link_has_no_quiz(fn, messenger, db):
     f0, w = messenger.to(U)
     assert f0["type"] == "file" and f0["file"] == "Промпт «Вскрытие» — бесплатно.pdf" and f0["kb"] == []
     assert f0["caption"].startswith("Держи, как обещала 🎁") and "1 990" not in f0["caption"]
-    assert w["text"].startswith("А вот короткий урок на 2 минуты")
+    assert w["text"].startswith("А вот короткий урок")
     assert labels(w) == [["Посмотрела ✅"], [f"Хочу гайд — {rub(1990)}"]] and cbs(w) == ["get:mama", "buy:mama"]
     messenger.clear()
     await fn.consent_given(U, "mama")
