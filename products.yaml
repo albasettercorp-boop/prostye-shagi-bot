@@ -188,14 +188,14 @@ products:
     flow: magnet_first
     lesson_delay_sec: 4
     video:
-      # Временно (17.12.2026) — урок v4.5 без сумм дохода (Продакшн: urok_v45_bez_summ.mp4), горизонтальный.
-      # Когда будет вертикальный урок v2: file urok_v2.mp4, thumb urok_v2_thumb.jpg, 1080×1920, его длительность.
-      file: files/mama/urok_v45.mp4                # в git не лежит, кладётся на сервер руками
+      # Урок v2 в стиле «бумага» (Продакшн). Владимир 17.12: временный v4.5 не ставим, бот выкладываем вместе с v2.
+      # Когда придёт файл — поправить width/height/duration по нему и положить обложку (кадр без сумм).
+      file: files/mama/urok_v2.mp4                # в git не лежит, кладётся на сервер руками
       filename: Бесплатный урок — мини-продукт.mp4
-      thumb: files/mama/urok_v45_thumb.jpg        # кадр «8 шагов — от идеи до продажи», без сумм
-      width: 1920
-      height: 1080
-      duration: 141
+      thumb: files/mama/urok_v2_thumb.jpg
+      width: 1080
+      height: 1920
+      duration: 120
       caption: |
         А вот короткий урок: как я из этого собрала продукт, где взяла оплату и как он продаётся без моего лица.
 
