@@ -309,20 +309,13 @@ async def test_shipped_upsells_after_purchase(settings, db, messenger, clock, tm
         p.paid_extra = []
     funnel = Funnel(settings, cat, db, messenger, clock=clock)
 
-    await funnel.show_pay_screen(1, "mama")         # экран оплаты гайда: объяснение «зачем» + кнопка комплекта
+    await funnel.show_pay_screen(1, "mama")         # гайд (20.12.2026): вместо экрана оплаты — оффер с одной кнопкой
     screen = messenger.to(1)[-1]
-    assert "не бросишь" in screen["text"]
-    assert [b.text for row in screen["kb"] for b in row] == [
-        "Только гайд «20 форматов» — 1\xa0990\xa0₽", "Гайд + планер — 2 480 ₽"]
+    assert [b.text for row in screen["kb"] for b in row] == ["Оплатить — 1\xa0990\xa0₽"]
 
-    await buy(funnel, "s", "mama", tg=1)            # гайд → планер за 490
-    last = messenger.to(1)[-1]
-    assert last["text"].startswith("Гайд у тебя ✅") and "<b>490\xa0₽</b>" in last["text"]
-    assert [b.text for row in last["kb"] for b in row] == ["Добавить планер за 490\xa0₽"]
-
-    await buy(funnel, "b", "mama", tg=2)            # комплект — второго предложения нет, своё «спасибо»
-    assert texts(messenger, 2)[0].startswith("Готово, гайд и планер твои")
-    assert not any("Гайд у тебя ✅" in t for t in texts(messenger, 2))
+    await buy(funnel, "s", "mama", tg=1)            # гайд — планер после покупки больше не предлагаем
+    assert texts(messenger, 1)[-1].startswith("Готово, гайд твой")
+    assert not any("планер" in t.lower() for t in texts(messenger, 1))
 
     await funnel.show_pay_screen(3, "plan2027")     # у планера комплекта нет
     assert [b.text for row in messenger.to(3)[-1]["kb"] for b in row][0] == "Оплатить — 990\xa0₽"
@@ -383,8 +376,8 @@ def test_shipped_config_entry_and_slogi():
     assert "Забрать ходилку" in cat.products["slogi"].texts["consent_text"]
     assert cat.products["plan2027"].active
     assert cat.products["mama"].active   # 02.12.2026: гайд «20 форматов» включён по «да» Владимира
-    assert cat.products["mama"].video and cat.products["mama"].texts["btn_get"] == "Посмотрела ✅"
-    assert cat.products["mama"].flow == "magnet_first"   # 17.12.2026: бесплатник v2 — подарок сразу после /start
+    assert cat.products["mama"].video and "btn_get" not in cat.products["mama"].texts
+    assert cat.products["mama"].flow == "gift_offer"   # 20.12.2026: подарок → через минуту оффер → оплата
     for name in ("start_no_link", "coming_soon"):
         t = cat.common[name]
         low = t.lower()

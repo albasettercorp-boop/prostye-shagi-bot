@@ -147,6 +147,26 @@ def ru_dates(days: list[date]) -> str:
     return ", ".join(f"{join_ru([str(x) for x in ds])} {MONTHS_GEN[m - 1]}" for (_, m), ds in groups)
 
 
+NY_DROP = "\x00ny\x00"   # строка с {ny_evenings} убирается целиком, когда до Нового года меньше 3 вечеров
+
+
+def ny_evenings(today: date) -> str:
+    """{ny_evenings}: «11 вечеров» — вечеров до Нового года (31 − число декабря). Меньше 3 (на файл нужно 3)
+    или не декабрь — NY_DROP: строку со сроком убираем (Сценарист, 20.12.2026)."""
+    n = (date(today.year, 12, 31) - today).days
+    if not 3 <= n <= 31:   # срок пишем только в декабре
+        return NY_DROP
+    word = "вечер" if n % 10 == 1 and n % 100 != 11 else (
+        "вечера" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "вечеров")
+    return f"{n} {word}"
+
+
+def drop_ny_lines(text: str) -> str:
+    if NY_DROP not in text:
+        return text
+    return "\n".join(line for line in text.split("\n") if NY_DROP not in line)
+
+
 def in_quiet(hour: int, quiet: tuple[int, int]) -> bool:
     start, end = quiet
     if start > end:  # окно через полночь, например 23-9
@@ -234,7 +254,7 @@ class Funnel:
             bot_name=self.catalog.bot_name, offer_url=self.s.offer_url, privacy_url=self.s.privacy_url,
             support=self.s.support_contact or self.catalog.support or "—",
             title=product.title, short=product.short, price=rub(product.price),
-            care_when=self.care_when(product),
+            care_when=self.care_when(product), ny_evenings=ny_evenings(self.today()),
         )
 
     def ptext(self, product: Product, name: str, **fmt) -> str:
@@ -244,7 +264,7 @@ class Funnel:
         весь текст: покупатель видел «{price}» вместо цены."""
         base = self._pbase(product)
         base.update(fmt)
-        return product.text(name, **base)
+        return drop_ny_lines(product.text(name, **base))
 
     def qtext(self, product: Product, name: str, **fmt) -> str:
         """Текст самотеста (quiz.texts.<name>, иначе значение по умолчанию) с теми же переменными, что ptext."""
@@ -615,6 +635,9 @@ class Funnel:
         if product.flow == "magnet_first":
             await self._magnet_first_entry(tg_id, product, bool(lead and lead["magnet_sent"]), is_new)
             return
+        if product.flow == "gift_offer":
+            await self._gift_entry(tg_id, product, bool(lead and lead["magnet_sent"]))
+            return
         if product.video:
             # Видео-урок: ролик с подписью (welcome) и кнопкой «Досмотрел» → лид-магнит.
             # Пришёл по ссылке снова (промпты уже были) — урок всё равно показываем (05.12.2026, Владимир:
@@ -700,6 +723,12 @@ class Funnel:
         async with self._consent_locks.setdefault((tg_id, key), asyncio.Lock()):
             if product.flow == "magnet_first":
                 await self._lesson_watched(tg_id, product)
+                return
+            if product.flow == "gift_offer":
+                # кнопка «Посмотрела ✅» из старых сообщений v2 — сразу оффер с оплатой
+                last = self.db.last_event_at(tg_id, "offer")
+                if last is None or self.now() - last >= CONSENT_REPEAT_SEC:
+                    await self._send_pay_offer(tg_id, product)
                 return
             lead = self.db.one("SELECT magnet_sent FROM leads WHERE tg_id=? AND product_key=?", (tg_id, key))
             last = self.db.last_event_at(tg_id, "consent")
@@ -800,6 +829,62 @@ class Funnel:
         res = await self.m.send_text(tg_id, self.ptext(product, "magnet_offer").rstrip(), kb)
         self._send_result(tg_id, res)
 
+    # ---- flow: gift_offer (короткая цепочка, 20.12.2026): подарок → через минуту оффер → ЮKassa
+    async def _gift_entry(self, tg_id: int, product: Product, gift_was_sent: bool) -> None:
+        """/start: сообщение 1 — подарок без кнопок (лид-магнит, bonus_files, урок). Через offer_delay_sec
+        планировщик шлёт оффер (job kind=offer). Подарок уже был — сразу оффер, файлы повторно не шлём."""
+        key = product.key
+        if gift_was_sent:
+            self.db.log_event(tg_id, key, "start_repeat_offer", self.now())
+            await self._send_pay_offer(tg_id, product)
+            return
+        res = await self._send_lead_file(tg_id, product, self.ptext(product, "magnet_caption").rstrip())
+        if res == BLOCKED:
+            return
+        if res == OK:
+            self.db.mark_magnet_sent(tg_id, key)
+        now = self.now()
+        self.db.log_event(tg_id, key, "gift", now)
+        if await self._send_bonus(tg_id, product, self.ptext(product, "bonus_caption").rstrip()) == BLOCKED:
+            return
+        if product.video:
+            caption = product.video.caption or self.ptext(product, "welcome").rstrip()
+            if product.video.exists:
+                res = await self.m.send_video(tg_id, product.video, caption)
+                self._send_result(tg_id, res)
+                if res == BLOCKED:
+                    return
+            else:
+                log.warning("Нет файла видео-урока: %s", product.video.path)
+        self.schedule_followups(tg_id, product, now)
+        if product.offer_delay_sec:
+            self.db.schedule(tg_id, key, "offer", 0, now + product.offer_delay_sec, now)
+        else:
+            await self._send_pay_offer(tg_id, product)
+
+    async def _send_pay_offer(self, tg_id: int, product: Product) -> str | None:
+        """Оффер: альбом страниц (один раз на человека) → скрины кейса → texts.magnet_offer с одной кнопкой
+        «Оплатить — цена», которая сразу ведёт в оплату (/pay/<token>), без экрана оплаты и без комплекта."""
+        kb = await self._can_buy(tg_id, product, lambda t, p, o: self.pay_keyboard(t, p, o))
+        if kb is None:
+            return None
+        if await self.send_preview_album(tg_id, product) == BLOCKED:
+            return BLOCKED
+        photos = [x for x in product.case_photos if x.exists]
+        if len(photos) < len(product.case_photos):
+            log.warning("Оффер %s: нет скринов кейса %s", product.key,
+                        ", ".join(str(x.path) for x in product.case_photos if not x.exists))
+        if photos:
+            res = (await self.m.send_photo(tg_id, photos[0], "") if len(photos) == 1
+                   else await self.m.send_album(tg_id, photos, ""))
+            self._send_result(tg_id, res)
+            if res == BLOCKED:
+                return res
+        self.db.log_event(tg_id, product.key, "offer", self.now())
+        res = await self.m.send_text(tg_id, self.ptext(product, "magnet_offer").rstrip(), kb)
+        self._send_result(tg_id, res)
+        return res
+
     async def send_magnet(self, tg_id: int, product: Product, first_time: bool,
                           skip_welcome: bool = False) -> None:
         now = self.now()
@@ -887,12 +972,12 @@ class Funnel:
         дедлайне (bot.texts.followup_sale_note) — если в самом тексте уже нет {sale_until}."""
         raw = fu.text if raw is None else raw
         fmt = dict(title=product.title, short=product.short, price=rub(product.price), sale_until="",
-                   care_when=self.care_when(product))
+                   care_when=self.care_when(product), ny_evenings=ny_evenings(self.today()))
         days_left = None
         if product.sale_until:
             fmt["sale_until"] = product.sale_until.strftime("%d.%m")
             days_left = (product.sale_until - self.today()).days
-        text = self._fmt(raw, {**fmt, **extra})
+        text = drop_ny_lines(self._fmt(raw, {**fmt, **extra}))
         if days_left is not None and 0 <= days_left <= SALE_NOTE_DAYS and "{sale_until}" not in raw:
             note = self.common("followup_sale_note", **fmt)
             if note:
@@ -918,6 +1003,10 @@ class Funnel:
         с кнопками «Оплатить» и «Вопросы» (если есть texts.faq)."""
         product = self.catalog.get(key)
         if not product:
+            return
+        if product.flow == "gift_offer":
+            # старые кнопки «Хочу гайд» — тот же оффер с одной кнопкой оплаты, экрана оплаты нет
+            await self._send_pay_offer(tg_id, product)
             return
         kb = await self._can_buy(tg_id, product, lambda t, p, o: self.pay_keyboard(t, p, o, with_bundle=True))
         if kb is None:
@@ -1253,6 +1342,8 @@ class Funnel:
                 text, kb = self._quiz_followup(tg_id, product, fu, owned)
             elif fu.buttons == "types" and product.types:
                 kb = self.types_keyboard(tg_id, product, owned)
+            elif product.flow == "gift_offer":
+                kb = self.pay_keyboard(tg_id, product, owned)   # та же одна кнопка «Оплатить», сразу в оплату
             else:
                 kb = self.offer_keyboard(tg_id, product, owned)
             if not kb:
@@ -1279,6 +1370,11 @@ class Funnel:
                 self.db.log_event(tg_id, key, f"followup_{job['step']}", now)
                 return "sent"
             return "failed"
+        if job["kind"] == "offer":
+            if not product.is_on_sale(self.today()):
+                return "skipped"
+            res = await self._send_pay_offer(tg_id, product)
+            return "sent" if res == OK else ("skipped" if res is None else "failed")
         if job["kind"] == "upsell_reminder":
             offer = self.db.get_offer(job["ref_id"]) if job["ref_id"] else None
             if not offer or offer.status != "shown" or now >= offer.expires_at:
@@ -2073,6 +2169,19 @@ class Funnel:
                 f"  Оплаты: {paid} / {paid_w}, выручка: {rub(rev)} / {rub(rev_w)}",
                 f"  Конверсия лид → оплата: {conv}",
             ]
+            if p.flow == "gift_offer":
+                # шаги короткой цепочки (20.12.2026): подарок → оффер → нажали «Оплатить» → оплатили; людей
+                def step_counts(since: float) -> list[int]:
+                    ev = lambda cond: cnt(  # noqa: E731
+                        f"SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND {cond} AND created_at>=?",
+                        (key, since))
+                    return [ev("event='gift'"), ev("event='offer'"), ev("event LIKE 'pay_click_%'"),
+                            cnt(f"SELECT COUNT(DISTINCT tg_id) FROM orders WHERE status='paid' AND product_key=? "
+                                f"AND paid_at>=?{test_filter}", (key, since))]
+                all_t, week_t = step_counts(0), step_counts(week)
+                names = ("подарок", "оффер", "нажали «Оплатить»", "оплатили")
+                lines.append("  Шаги (людей, всё время / 7 дней): " + " → ".join(
+                    f"{n} {a} / {w}" for n, a, w in zip(names, all_t, week_t)))
             if not p.active:
                 asked = cnt("SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND event='coming_soon'", (key,))
                 lines.append(f"  Спрашивали, пока не готов (людей): {asked}")

@@ -1,0 +1,151 @@
+"""Сквозной проход короткой цепочки гайда на боевом products.yaml (20.12.2026): /start → подарок без кнопок →
+через минуту оффер с одной кнопкой «Оплатить» сразу в оплату → 5 дожимов за 7 дней → /stats.
+Запуск с выводом сообщений, как их увидит человек: pytest -s tests/test_walk_mama_v3.py"""
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from app.config import load_catalog
+from app.funnel import Funnel, rub
+from conftest import MSK, Clock
+from tests.test_funnel import pay
+
+ROOT = Path(__file__).resolve().parent.parent
+U = 777
+PAY = f"Оплатить — {rub(1990)}"
+
+
+def show(title, msgs):
+    print(f"\n===== {title}")
+    for m in msgs:
+        body = m.get("text") or m.get("caption") or ""
+        name = m.get("file") or m.get("files") or ""
+        print(f"--- [{m['type']}] {name}\n{re.sub(r'<[^>]+>', '', body).strip()}")
+        for row in m.get("kb") or []:
+            print("   " + " | ".join(f"[{b.text}]" + (f" → {b.url.split('/pay/')[0]}/pay/…" if b.url else "")
+                                     for b in row))
+
+
+def buttons(m):
+    return [[b.text for b in row] for row in m.get("kb") or []]
+
+
+@pytest.fixture
+def clock():
+    return Clock(datetime(2026, 12, 20, 17, 0, tzinfo=MSK).timestamp())   # 20.12, 17:00 МСК
+
+
+@pytest.fixture
+def fn(tmp_path, settings, db, messenger, clock):
+    cat = load_catalog(ROOT / "products.yaml", tmp_path)
+    p = cat.get("mama")
+    specs = [p.lead_magnet, p.paid, p.video, *p.preview_album.photos, *p.case_photos,
+             *[f.photo for f in p.followups if f.photo]]
+    for s in specs:
+        s.path.parent.mkdir(parents=True, exist_ok=True)
+        s.path.write_bytes(b"x")
+    return Funnel(settings, cat, db, messenger, clock=clock)
+
+
+async def tick(fn, minutes):
+    fn.clock.advance(minutes=minutes)
+    await fn.process_due()
+    await fn.drain()
+
+
+async def test_walk_buyer(fn, messenger, db):
+    await fn.start(U, "anna", "Анна", "mama-test")
+    m = messenger.to(U)
+    show("1. /start по ссылке mama-test — подарок", m)
+    assert [x["type"] for x in m] == ["file", "video"]
+    assert m[0]["file"] == "3_промпта_бесплатно.pdf" and m[0]["caption"].startswith("Держи подарок 🎁")
+    assert all(not x["kb"] for x in m)                                    # без кнопок
+    assert db.q("SELECT 1 FROM events WHERE tg_id=? AND event='src:test'", (U,))
+
+    messenger.clear()
+    await tick(fn, 0.5)
+    assert messenger.to(U) == []                                          # через 30 с оффера ещё нет
+    await tick(fn, 0.5)
+    m = messenger.to(U)
+    show("2. Через минуту — оффер", m)
+    assert [x["type"] for x in m] == ["album", "photo", "text"]          # 3 страницы, скрин кейса, оффер
+    assert len(m[0]["files"]) == 3
+    o = m[2]
+    assert o["text"].startswith("Когда вышел ролик") and "до Нового года 11 вечеров" in o["text"]
+    assert buttons(o) == [[PAY]] and "/pay/s.mama." in o["kb"][0][0].url  # сразу в оплату, без экрана и планера
+
+    d = fn.open_pay_link(o["kb"][0][0].url.split("/pay/")[1])             # «Оплатить» → заказ на 1 990 ₽
+    assert d.action == "redirect" and d.order.amount == 1990 and d.order.items == ["mama"]
+
+    messenger.clear()
+    await pay(fn, "s", "mama", U)
+    m = messenger.to(U)
+    show("3. Оплата прошла", m)
+    assert any(x.get("file") == "20 форматов мини-продуктов — гайд.pdf" for x in m)
+    assert "планер" not in " ".join((x.get("text") or x.get("caption") or "") for x in m).lower()
+
+    s = fn.stats_text()
+    print("\n===== 4. /stats у админа\n" + s)
+    assert ("Шаги (людей, всё время / 7 дней): подарок 1 / 1 → оффер 1 / 1 → нажали «Оплатить» 1 / 1 "
+            "→ оплатили 1 / 1") in s
+
+    messenger.clear()
+    await tick(fn, 8 * 24 * 60)
+    show("5. Неделя после покупки — дожимов нет", messenger.to(U))
+    assert not any(x["type"] in ("text", "photo") and "гайд" in (x.get("text") or "") for x in messenger.to(U))
+
+
+async def test_walk_no_buy_followups(fn, messenger, db):
+    await fn.start(U, "anna", "Анна", "mama-a")
+    await tick(fn, 1)
+    messenger.clear()
+    got = []
+    for day, minutes in ((1, 1440), (2, 1440), (4, 2880), (5, 1440), (7, 2880)):
+        await tick(fn, minutes)
+        m = messenger.to(U)
+        show(f"Дожим, день +{day}", m)
+        assert len(m) == 1 and buttons(m[0]) == [[PAY], ["Не напоминать"]]
+        assert m[0]["kb"][0][0].url and "/pay/s.mama." in m[0]["kb"][0][0].url
+        got.append(m[0]["type"])
+        messenger.clear()
+    assert got == ["text", "text", "photo", "text", "text"]               # день +4 — таблица 20 форматов
+    await tick(fn, 14 * 24 * 60)
+    assert messenger.to(U) == []                                          # больше не пишем
+
+    await fn.start(U, "anna", "Анна", "mama-a")
+    m = messenger.to(U)
+    show("Снова пришла по ссылке — сразу оффер, страницы второй раз не шлём", m)
+    assert [x["type"] for x in m] == ["photo", "text"] and buttons(m[-1]) == [[PAY]]
+
+
+async def test_walk_old_v2_buttons(fn, messenger):
+    """Кнопки из старых сообщений v2 («Посмотрела ✅», «Хочу гайд») ведут в тот же оффер с оплатой."""
+    await fn.start(U, "anna", "Анна", "mama")
+    messenger.clear()
+    await fn.consent_given(U, "mama")
+    assert buttons(messenger.to(U)[-1]) == [[PAY]]
+    messenger.clear()
+    await fn.show_pay_screen(U, "mama")
+    assert buttons(messenger.to(U)[-1]) == [[PAY]]
+
+
+def test_ny_evenings():
+    from datetime import date
+    from app.funnel import NY_DROP, ny_evenings
+    assert ny_evenings(date(2026, 12, 20)) == "11 вечеров"
+    assert ny_evenings(date(2026, 12, 10)) == "21 вечер"
+    assert ny_evenings(date(2026, 12, 9)) == "22 вечера"
+    assert ny_evenings(date(2026, 12, 28)) == "3 вечера"
+    assert ny_evenings(date(2026, 12, 29)) == NY_DROP and ny_evenings(date(2027, 1, 3)) == NY_DROP
+
+
+async def test_offer_without_deadline_line_in_january(fn, messenger):
+    fn.clock.ts = datetime(2027, 1, 3, 12, 0, tzinfo=MSK).timestamp()
+    await fn.start(U, "anna", "Анна", "mama")
+    await tick(fn, 1)
+    t = messenger.to(U)[-1]["text"]
+    assert "Нового года" not in t and "\x00" not in t and t.rstrip().endswith("гайд придёт сюда сразу.")
