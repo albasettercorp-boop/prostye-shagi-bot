@@ -30,6 +30,10 @@ def show(title, msgs):
                                      for b in row))
 
 
+def p_album_none(fn):
+    return fn.catalog.get("mama").preview_album is None
+
+
 def buttons(m):
     return [[b.text for b in row] for row in m.get("kb") or []]
 
@@ -43,7 +47,7 @@ def clock():
 def fn(tmp_path, settings, db, messenger, clock):
     cat = load_catalog(ROOT / "products.yaml", tmp_path)
     p = cat.get("mama")
-    specs = [p.lead_magnet, p.paid, p.video, *p.preview_album.photos, *p.case_photos,
+    specs = [p.lead_magnet, p.paid, p.video, *p.case_photos,
              *[f.photo for f in p.followups if f.photo]]
     for s in specs:
         s.path.parent.mkdir(parents=True, exist_ok=True)
@@ -68,14 +72,14 @@ async def test_walk_buyer(fn, messenger, db):
     assert db.q("SELECT 1 FROM events WHERE tg_id=? AND event='src:test'", (U,))
 
     messenger.clear()
-    await tick(fn, 0.5)
-    assert messenger.to(U) == []                                          # через 30 с оффера ещё нет
-    await tick(fn, 0.5)
+    await tick(fn, 0.25)
+    assert messenger.to(U) == []                                          # через 15 с оффера ещё нет
+    await tick(fn, 0.25)
     m = messenger.to(U)
-    show("2. Через минуту — оффер", m)
-    assert [x["type"] for x in m] == ["album", "album", "text"]          # 3 страницы, 2 скрина кейса, оффер
-    assert len(m[0]["files"]) == 3 and len(m[1]["files"]) == 2
-    o = m[2]
+    show("2. Через 30 с — оффер", m)
+    assert [x["type"] for x in m] == ["album", "text"]                   # 2 скрина кейса, оффер (страниц гайда нет)
+    assert len(m[0]["files"]) == 2 and p_album_none(fn)
+    o = m[1]
     assert o["text"].startswith("До Нового года — свои деньги") and "🎁 Первым 10" in o["text"]
     assert buttons(o) == [[PAY]] and "/pay/s.mama." in o["kb"][0][0].url  # сразу в оплату, без экрана и планера
 
@@ -121,7 +125,7 @@ async def test_walk_no_buy_followups(fn, messenger, db):
 
     await fn.start(U, "anna", "Анна", "mama-a")
     m = messenger.to(U)
-    show("Снова пришла по ссылке — сразу оффер, страницы второй раз не шлём", m)
+    show("Снова пришла по ссылке — сразу оффер", m)
     assert [x["type"] for x in m] == ["album", "text"] and buttons(m[-1]) == [[PAY]]
 
 
