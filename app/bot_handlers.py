@@ -29,6 +29,7 @@ ADMIN_COMMANDS = USER_COMMANDS + [
     BotCommand(command="day", description="Сводка за день по продуктам: /day, /day сегодня, /day 05.12"),
     BotCommand(command="src", description="Откуда пришли: заявки и оплаты по меткам ссылок (роликам)"),
     BotCommand(command="notify_release", description="Разослать покупателям: вышли новые материалы"),
+    BotCommand(command="reply", description="Ответить человеку от имени бота: /reply <id> текст"),
 ]
 
 
@@ -116,6 +117,12 @@ def build_router(funnel: Funnel) -> Router:
         if not message.from_user or message.from_user.id not in admins:
             return
         await message.answer(funnel.notify_release_text(command.args))
+
+    @r.message(Command("reply"))
+    async def on_reply(message: Message, command: CommandObject) -> None:
+        if not message.from_user or message.from_user.id not in admins:
+            return  # для остальных команды как будто нет
+        await message.answer(await funnel.admin_reply(command.args))
 
     @r.message(Command("reset"))
     async def on_reset(message: Message, command: CommandObject) -> None:
@@ -220,7 +227,18 @@ def build_router(funnel: Funnel) -> Router:
     @r.message()
     async def on_any(message: Message) -> None:
         u = message.from_user
-        if u:
-            await funnel.handle_text(u.id, u.username, u.first_name, message.text)
+        if not u:
+            return
+        if message.text is None and (message.document or message.photo) and funnel.buyer_forward_products(u.id):
+            # Купивший прислал файл (проверка файла, 20.12.2026): сам файл — админам, подпись с id — следом
+            for admin in admins:
+                try:
+                    await message.forward(admin)
+                except Exception:  # noqa: BLE001 — пересылка админу не должна ронять бота
+                    log.exception("Не удалось переслать файл покупателя %s админу %s", u.id, admin)
+            is_pdf = bool(message.document and (message.document.file_name or "").lower().endswith(".pdf"))
+            await funnel.buyer_file(u.id, u.username, u.first_name, message.caption, is_pdf or bool(message.document))
+            return
+        await funnel.handle_text(u.id, u.username, u.first_name, message.text)
 
     return r

@@ -102,7 +102,7 @@ async def test_set_my_commands_scopes():
     assert isinstance(calls[0].scope, BotCommandScopeDefault)
     assert [c.command for c in calls[0].commands] == ["start", "files", "help"]
     assert isinstance(calls[1].scope, BotCommandScopeChat) and calls[1].scope.chat_id == ADMIN
-    assert [c.command for c in calls[1].commands] == ["start", "files", "help", "stats", "day", "src", "notify_release"]
+    assert [c.command for c in calls[1].commands] == ["start", "files", "help", "stats", "day", "src", "notify_release", "reply"]
 
 
 async def test_notify_release_admin_only_and_carestop_and_code_word(funnel, messenger):
@@ -162,3 +162,24 @@ async def test_src_command_admin_only(funnel, messenger):
     sent = [c for c in session.calls if isinstance(c, SendMessage)]
     assert sent and sent[-1].text.startswith("🔗 Откуда пришли")
     assert "r1 — пришли 1, оплат 0" in sent[-1].text
+
+
+async def test_buyer_pdf_forwarded_to_admin(funnel, messenger, db):
+    """20.12.2026: купивший прислал PDF — бот пересылает файл админу и пишет подпись с id и /reply."""
+    from aiogram.methods import ForwardMessage
+    funnel.catalog.get("mama").forward_buyer_messages = True
+    o = db.create_order(tg_id=U, product_key="mama", items=["mama"], kind="single", amount=1, base_amount=1,
+                        is_test=True, now=funnel.now())
+    db.mark_paid(o.id, funnel.now(), "1.00", "0", "test")
+    bot, session = make_bot()
+    dp = Dispatcher()
+    dp.include_router(build_router(funnel))
+    user = User(id=U, is_bot=False, first_name="Анна", username="anna")
+    upd = Update(update_id=5, message=Message(
+        message_id=7, date=datetime.now(), chat=Chat(id=U, type="private"), from_user=user,
+        document=Document(file_id="F", file_unique_id="u", file_name="мой_файл.pdf"), caption="проверь"))
+    await dp.feed_update(bot, upd)
+    fw = [c for c in session.calls if isinstance(c, ForwardMessage)]
+    assert [(c.chat_id, c.from_chat_id, c.message_id) for c in fw] == [(ADMIN, U, 7)]
+    [a] = messenger.to(ADMIN)
+    assert "Файл на проверку" in a["text"] and f"/reply {U}" in a["text"] and "проверь" in a["text"]

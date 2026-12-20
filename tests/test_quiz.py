@@ -63,7 +63,7 @@ def answers_for(a: int, b: int, v: int, g: int) -> list[int]:
 def root(tmp_path):
     for rel in ("files/plan2027/lead_planer_2027.pdf", "files/plan2027/paid_planer_2027_a4.pdf",
                 "files/plan2027/paid_planer_2027_phone.pdf", "files/plan2027/paid_wallpaper_2027.png",
-                "files/mama/vskrytie.pdf", "files/mama/paid_gid_20_formatov.pdf"):
+                "files/mama/podarok_3_prompta.pdf", "files/mama/paid_gid_20_formatov.pdf"):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_bytes(b"%PDF-1.4 test")
     shutil.copytree(ROOT / "files" / "plan2027" / "preview", tmp_path / "files" / "plan2027" / "preview")
@@ -610,27 +610,24 @@ async def test_product_without_quiz_works_as_before(fn, messenger, db, cat):
 
 
 async def test_course_by_link_has_no_quiz(fn, messenger, db):
-    """Гайд, бесплатник v2 (17.12.2026): сразу «Вскрытие» → урок (файла видео в тестах нет — текст с теми же
-    кнопками «Посмотрела» и «Хочу гайд») → по «Посмотрела» оффер одной кнопкой; дожимы 24 ч и 72 ч."""
+    """Гайд, короткая цепочка (20.12.2026): подарок без кнопок → через минуту оффер с одной кнопкой «Оплатить»
+    сразу в оплату → 5 дожимов с той же кнопкой. Самотеста нет."""
     await fn.start(U, "user", "Аня", "mama")
-    f0, w = messenger.to(U)
-    assert f0["type"] == "file" and f0["file"] == "Промпт_Вскрытие_бесплатно.pdf" and f0["kb"] == []
-    assert f0["caption"].startswith("Держи, как обещала 🎁") and "1 990" not in f0["caption"]
-    assert w["text"].startswith("А вот короткий урок")
-    assert labels(w) == [["Посмотрела ✅"], [f"Хочу гайд — {rub(1990)}"]] and cbs(w) == ["get:mama", "buy:mama"]
+    [f0] = messenger.to(U)                                  # урока в тестах нет — только PDF
+    assert f0["type"] == "file" and f0["file"] == "3_промпта_бесплатно.pdf" and f0["kb"] == []
+    assert f0["caption"].startswith("Держи подарок 🎁") and "1 990" not in f0["caption"]
     messenger.clear()
-    await fn.consent_given(U, "mama")
+    await tick(fn, 1)
     o = messenger.to(U)[-1]
-    assert o["text"].startswith("Тема у тебя уже есть") and rub(1990) in o["text"]
-    assert labels(o) == [[f"Хочу гайд — {rub(1990)}"]] and cbs(o) == ["buy:mama"]
-    jobs = db.q("SELECT product_key, step FROM scheduled WHERE tg_id=? ORDER BY step", (U,))
-    assert [(r["product_key"], r["step"]) for r in jobs] == [("mama", 0), ("mama", 1)]
+    assert o["text"].startswith("До Нового года — свои деньги") and rub(1990) in o["text"]
+    assert labels(o) == [[f"Оплатить — {rub(1990)}"]] and "/pay/" in o["kb"][0][0].url
+    jobs = db.q("SELECT step FROM scheduled WHERE tg_id=? AND product_key='mama' AND kind='followup'", (U,))
+    assert [r["step"] for r in jobs] == [0, 1, 2, 3, 4]
     messenger.clear()
     await tick(fn, 1440)
     [d] = messenger.to(U)
-    assert d["text"].startswith("Ты успела сделать «Вскрытие»?")
-    assert labels(d)[-1] == ["Не напоминать"]
-    assert not any(c.startswith(("type:", "q")) for c in cbs(d))
+    assert d["text"].startswith("Под тем роликом")
+    assert labels(d) == [[f"Оплатить — {rub(1990)}"], ["Не напоминать"]]
     assert db.get_quiz(U, "mama") is None and await fn.quiz_start(U, "mama") is None
 
 
@@ -645,7 +642,7 @@ async def test_inactive_slogi_coming_soon(fn, messenger, db):
 @pytest.mark.parametrize("word,expect", [
     ("АНТИСЛИВ", ("«Думаете, мы будем этим пользоваться?»", "qs:plan2027")), ("антислив", ("«Думаете, мы будем этим пользоваться?»", "qs:plan2027")),
     ("Анти-слив!", ("«Думаете, мы будем этим пользоваться?»", "qs:plan2027")),
-    ("СТАРТ", ("Держи, как обещала", None)), ("старт", ("Держи, как обещала", None)),
+    ("СТАРТ", ("Держи подарок", None)), ("старт", ("Держи подарок", None)),
 ])
 async def test_code_words_open_own_funnel(fn, messenger, word, expect):
     await fn.handle_text(U, "user", "Аня", word)
@@ -662,9 +659,9 @@ async def test_planner_quiz_does_not_disturb_course(fn, messenger, db):
     vals = answers_for(3, 5, 1, 2)                               # 4-й ответ — «да» словом
     await answer(fn, db, vals[:3])
     await fn.start(U, "user", "Аня", "mama")
-    assert "короткий урок" in messenger.to(U)[-1]["text"] and cbs(messenger.to(U)[-1]) == ["get:mama", "buy:mama"]
-    await fn.consent_given(U, "mama")
-    assert messenger.to(U)[-1]["text"].startswith("Тема у тебя уже есть")
+    assert messenger.to(U)[-1]["caption"].startswith("Держи подарок") and cbs(messenger.to(U)[-1]) == []
+    await tick(fn, 1)
+    assert messenger.to(U)[-1]["text"].startswith("До Нового года — свои деньги")
     assert db.get_quiz(U, KEY)["step"] == 3 and db.get_quiz(U, "mama") is None
     await fn.handle_text(U, "user", "Аня", "да")                 # «да» — ответ в тест планера, курс не трогает
     assert db.get_quiz(U, KEY)["answers"] == "".join(map(str, vals[:4]))

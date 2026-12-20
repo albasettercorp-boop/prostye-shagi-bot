@@ -60,7 +60,7 @@ QUIZ_STATES = ("not_started", "in_progress", "done")   # варианты дож
 SALE_NOTE_RESERVE = 100
 
 
-FLOWS = ("", "magnet_first")
+FLOWS = ("", "magnet_first", "gift_offer")
 
 
 class ConfigError(Exception):
@@ -528,6 +528,17 @@ class Product:
     flow: str = ""
     lesson_delay_sec: float = 4
     bonus_files: list[FileSpec] = field(default_factory=list)
+    # flow: gift_offer (короткая цепочка, 20.12.2026): /start → подарок без кнопок (lead_magnet с
+    # texts.magnet_caption, bonus_files, урок video) → через offer_delay_sec оффер: альбом preview_album
+    # (один раз) + скрины кейса case_photos + texts.magnet_offer с одной кнопкой «Оплатить» сразу в оплату.
+    offer_delay_sec: int = 60
+    case_photos: list[FileSpec] = field(default_factory=list)
+    lesson: bool = True             # gift_offer: слать урок video первым, подпись PDF — texts.lesson_caption
+    # Сообщения купившего (текст, фото…) — админу с командой /reply, без автоответа. Включать по «да» Владимира.
+    forward_buyer_messages: bool = False
+    # Проверка файла первым N купившим (20.12.2026): им «спасибо» texts.thanks_review вместо thanks, а пока
+    # настоящих оплат меньше N, {first_n} в текстах — пусто; после N-й оплаты строка с {first_n} убирается.
+    review_first_n: int = 0
     quiz: Quiz | None = None                                  # самотест кнопками в боте вместо выдачи PDF на /start
     care_start: date | None = None  # день 1 отсчёта after_days, если куплено раньше этой даты
     followups: list[Followup] = field(default_factory=list)
@@ -842,7 +853,7 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
         if video:
             if video.path.suffix.lower() != ".mp4":
                 raise ConfigError(f"{where}.video: видео — только .mp4, сейчас: {video.path.name!r}")
-            if not texts.get("btn_get"):
+            if not texts.get("btn_get") and str(raw.get("flow") or "").strip() != "gift_offer":
                 raise ConfigError(f"{where}.video: нужна texts.btn_get — кнопка под роликом («Досмотрел»)")
             if visible_len(video.caption) > 1024:
                 raise ConfigError(f"{where}.video.caption: подпись длиннее 1024 знаков")
@@ -865,8 +876,39 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
             for name in ("magnet_caption", "magnet_offer"):
                 if not texts.get(name, "").strip():
                     raise ConfigError(f"{where}.flow: magnet_first — нужна texts.{name}")
+        elif flow == "gift_offer":
+            if not raw.get("lead_magnet"):
+                raise ConfigError(f"{where}.flow: gift_offer — нужен lead_magnet")
+            if quiz:
+                raise ConfigError(f"{where}.flow: gift_offer не сочетается с quiz")
+            for name in ("magnet_caption", "magnet_offer"):
+                if not texts.get(name, "").strip():
+                    raise ConfigError(f"{where}.flow: gift_offer — нужна texts.{name}")
         elif bonus_files:
-            raise ConfigError(f"{where}.bonus_files: только вместе с flow: magnet_first")
+            raise ConfigError(f"{where}.bonus_files: только вместе с flow: magnet_first или gift_offer")
+        case_photos = [_photo(x, f"{where}.case_photos[{j}]", root)
+                       for j, x in enumerate(raw.get("case_photos") or [])]
+        if case_photos and flow != "gift_offer":
+            raise ConfigError(f"{where}.case_photos: только вместе с flow: gift_offer")
+        if len(case_photos) > 10:
+            raise ConfigError(f"{where}.case_photos: не больше 10 фото")
+        try:
+            review_n = int(raw.get("review_first_n", 0))
+        except (TypeError, ValueError) as e:
+            raise ConfigError(f"{where}.review_first_n: целое число") from e
+        if review_n < 0 or (review_n and not texts.get("thanks_review", "").strip()):
+            raise ConfigError(f"{where}.review_first_n: число ≥ 0, и нужна texts.thanks_review")
+        lesson_on = raw.get("lesson", True)
+        forward_buyer = raw.get("forward_buyer_messages", False)
+        for name, val in (("lesson", lesson_on), ("forward_buyer_messages", forward_buyer)):
+            if not isinstance(val, bool):
+                raise ConfigError(f"{where}.{name}: true или false")
+        try:
+            offer_delay = int(raw.get("offer_delay_sec", 60))
+        except (TypeError, ValueError) as e:
+            raise ConfigError(f"{where}.offer_delay_sec: целое число секунд") from e
+        if not 0 <= offer_delay <= 3600:
+            raise ConfigError(f"{where}.offer_delay_sec: от 0 до 3600 секунд")
         try:
             lesson_delay = float(raw.get("lesson_delay_sec", 4))
         except (TypeError, ValueError) as e:
@@ -895,6 +937,11 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
             flow=flow,
             lesson_delay_sec=lesson_delay,
             bonus_files=bonus_files,
+            offer_delay_sec=offer_delay,
+            case_photos=case_photos,
+            lesson=lesson_on,
+            forward_buyer_messages=forward_buyer,
+            review_first_n=review_n,
             quiz=quiz,
             bundle=bundle,
             upsell=upsell,
@@ -977,7 +1024,7 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
     for p in products.values():
         sample = dict(title=p.title, short=p.short, price=f"{p.price:f}".rstrip("0").rstrip(".") + " ₽",
                       sale_until="28.02", care_when="на 3-й, 7-й и 14-й день после покупки и 19 января",
-                      bot_name="", offer_url="", privacy_url="", support="")
+                      bot_name="", offer_url="", privacy_url="", support="", ny_evenings="30 вечеров")
         for i, fu in enumerate(p.followups):
             if not fu.photo:
                 continue
@@ -1197,6 +1244,7 @@ def missing_files(catalog: Catalog) -> list[str]:
         specs = [("лид-магнит", p.lead_magnet), ("платный файл", p.paid), ("видео-урок", p.video)]
         specs += [("доп. платный файл", x) for x in p.paid_extra]
         specs += [("бесплатный файл после урока", x) for x in p.bonus_files]
+        specs += [("скрин кейса в оффере", x) for x in p.case_photos]
         if p.preview_album:
             specs += [("фото альбома превью", x) for x in p.preview_album.photos]
         specs += [("фото дожима", f.photo) for f in p.followups if f.photo]
