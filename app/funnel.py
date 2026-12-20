@@ -832,7 +832,7 @@ class Funnel:
     # ---- flow: gift_offer (короткая цепочка, 20.12.2026): подарок → через минуту оффер → ЮKassa
     async def _gift_entry(self, tg_id: int, product: Product, gift_was_sent: bool) -> None:
         """/start: подарок без кнопок — урок video (если lesson), сразу под ним лид-магнит с подписью
-        texts.magnet_caption (+ texts.lesson_line, если урок есть), затем bonus_files. Через offer_delay_sec
+        texts.lesson_caption (урок ушёл) или texts.magnet_caption, затем bonus_files. Через offer_delay_sec
         планировщик шлёт оффер (job kind=offer). Подарок уже был — сразу оффер, файлы повторно не шлём."""
         key = product.key
         if gift_was_sent:
@@ -846,8 +846,8 @@ class Funnel:
                 self._send_result(tg_id, res)
                 if res == BLOCKED:
                     return
-                if res == OK and self.ptext(product, "lesson_line").strip():
-                    caption = f"{caption}\n{self.ptext(product, 'lesson_line').strip()}"
+                if res == OK and self.ptext(product, "lesson_caption").strip():
+                    caption = self.ptext(product, "lesson_caption").rstrip()   # подпись «сначала видео, под ним…»
             else:
                 log.warning("Нет файла видео-урока: %s", product.video.path)
         res = await self._send_lead_file(tg_id, product, caption)
@@ -2216,6 +2216,24 @@ class Funnel:
                 names = ("подарок", "оффер", "нажали «Оплатить»", "оплатили")
                 lines.append("  Шаги (людей, всё время / 7 дней): " + " → ".join(
                     f"{n} {a} / {w}" for n, a, w in zip(names, all_t, week_t)))
+                # По дням запуска (когорта — день подарка): из получивших подарок в этот день сколько дошли дальше
+                gifts = self.db.q("SELECT tg_id, MIN(created_at) t FROM events WHERE product_key=? AND event='gift' "
+                                  "GROUP BY tg_id", (key,))
+                by_day: dict[date, list[int]] = {}
+                for r in gifts:
+                    by_day.setdefault(datetime.fromtimestamp(r["t"], self.tz).date(), []).append(r["tg_id"])
+                if by_day:
+                    lines.append("  По дням подарка (подарок → оффер → нажали «Оплатить» → оплатили):")
+                for d in sorted(by_day)[-8:]:
+                    ids = by_day[d]
+                    marks = ",".join("?" * len(ids))
+                    reach = lambda cond: cnt(  # noqa: E731
+                        f"SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND {cond} "
+                        f"AND tg_id IN ({marks})", (key, *ids))
+                    paid_d = cnt(f"SELECT COUNT(DISTINCT tg_id) FROM orders WHERE status='paid' AND product_key=?"
+                                 f"{test_filter} AND tg_id IN ({marks})", (key, *ids))
+                    offer_d, click_d = reach("event='offer'"), reach("event LIKE 'pay_click_%'")
+                    lines.append(f"    {d.strftime('%d.%m')}: {len(ids)} → {offer_d} → {click_d} → {paid_d}")
             if not p.active:
                 asked = cnt("SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND event='coming_soon'", (key,))
                 lines.append(f"  Спрашивали, пока не готов (людей): {asked}")

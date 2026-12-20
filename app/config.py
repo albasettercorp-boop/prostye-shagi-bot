@@ -533,7 +533,7 @@ class Product:
     # (один раз) + скрины кейса case_photos + texts.magnet_offer с одной кнопкой «Оплатить» сразу в оплату.
     offer_delay_sec: int = 60
     case_photos: list[FileSpec] = field(default_factory=list)
-    lesson: bool = True             # gift_offer: слать урок video первым, к подписи подарка — texts.lesson_line
+    lesson: bool = True             # gift_offer: слать урок video первым, подпись PDF — texts.lesson_caption
     # Сообщения купившего (текст, фото…) — админу с командой /reply, без автоответа. Включать по «да» Владимира.
     forward_buyer_messages: bool = False
     quiz: Quiz | None = None                                  # самотест кнопками в боте вместо выдачи PDF на /start

@@ -63,7 +63,7 @@ async def test_walk_buyer(fn, messenger, db):
     show("1. /start по ссылке mama-test — подарок: урок и сразу под ним PDF", m)
     assert [x["type"] for x in m] == ["video", "file"]
     assert m[1]["file"] == "3_промпта_бесплатно.pdf" and m[1]["caption"].startswith("Держи подарок 🎁")
-    assert m[1]["caption"].rstrip().endswith("А в видео — как такие файлы продают без лица ▶️")
+    assert "Сначала видео — как такие файлы продают без лица. Под ним 3 промпта" in m[1]["caption"]
     assert all(not x["kb"] for x in m)                                    # без кнопок
     assert db.q("SELECT 1 FROM events WHERE tg_id=? AND event='src:test'", (U,))
 
@@ -93,6 +93,7 @@ async def test_walk_buyer(fn, messenger, db):
     print("\n===== 4. /stats у админа\n" + s)
     assert ("Шаги (людей, всё время / 7 дней): подарок 1 / 1 → оффер 1 / 1 → нажали «Оплатить» 1 / 1 "
             "→ оплатили 1 / 1") in s
+    assert "По дням подарка (подарок → оффер → нажали «Оплатить» → оплатили):\n    20.12: 1 → 1 → 1 → 1" in s
 
     messenger.clear()
     await tick(fn, 8 * 24 * 60)
@@ -156,7 +157,7 @@ async def test_gift_without_lesson(fn, messenger):
     fn.catalog.get("mama").lesson = False
     await fn.start(U, "anna", "Анна", "mama")
     [f] = messenger.to(U)
-    assert f["type"] == "file" and "в видео" not in f["caption"]
+    assert f["type"] == "file" and "видео" not in f["caption"]
 
 
 async def test_buyer_message_forwarded_to_admin(fn, messenger):
