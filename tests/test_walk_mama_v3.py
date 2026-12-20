@@ -68,6 +68,7 @@ async def test_walk_buyer(fn, messenger, db):
     assert [x["type"] for x in m] == ["video", "file"]
     assert m[1]["file"] == "3_промпта_бесплатно.pdf" and m[1]["caption"].startswith("Держи подарок 🎁")
     assert "Сначала видео — как такие файлы продают без лица. Под ним 3 промпта" in m[1]["caption"]
+    assert m[1]["caption"].rstrip().endswith("Через минуту пришлю, как на эту тему приходят первые заявки 👇")
     assert all(not x["kb"] for x in m)                                    # без кнопок
     assert db.q("SELECT 1 FROM events WHERE tg_id=? AND event='src:test'", (U,))
 
@@ -85,6 +86,14 @@ async def test_walk_buyer(fn, messenger, db):
 
     d = fn.open_pay_link(o["kb"][0][0].url.split("/pay/")[1])             # «Оплатить» → заказ на 1 990 ₽
     assert d.action == "redirect" and d.order.amount == 1990 and d.order.items == ["mama"]
+
+    messenger.clear()                                                      # кнопка в конце PDF: t.me/…?start=mama-pdf
+    await fn.start(U, "anna", "Анна", "mama-pdf")
+    m = messenger.to(U)
+    show("2б. Кнопка «Забрать гайд» в PDF → тот же оффер с оплатой", m)
+    assert m[-1]["text"].startswith("До Нового года — свои деньги") and buttons(m[-1]) == [[PAY]]
+    assert not any(x["type"] in ("video", "file") for x in m)            # подарок повторно не шлём
+    assert db.q("SELECT 1 FROM events WHERE tg_id=? AND event='src:pdf'", (U,))
 
     messenger.clear()
     await pay(fn, "s", "mama", U)
