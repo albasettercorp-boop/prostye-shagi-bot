@@ -536,6 +536,9 @@ class Product:
     lesson: bool = True             # gift_offer: слать урок video первым, подпись PDF — texts.lesson_caption
     # Сообщения купившего (текст, фото…) — админу с командой /reply, без автоответа. Включать по «да» Владимира.
     forward_buyer_messages: bool = False
+    # Проверка файла первым N купившим (20.12.2026): им «спасибо» texts.thanks_review вместо thanks, а пока
+    # настоящих оплат меньше N, {first_n} в текстах — пусто; после N-й оплаты строка с {first_n} убирается.
+    review_first_n: int = 0
     quiz: Quiz | None = None                                  # самотест кнопками в боте вместо выдачи PDF на /start
     care_start: date | None = None  # день 1 отсчёта after_days, если куплено раньше этой даты
     followups: list[Followup] = field(default_factory=list)
@@ -889,6 +892,12 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
             raise ConfigError(f"{where}.case_photos: только вместе с flow: gift_offer")
         if len(case_photos) > 10:
             raise ConfigError(f"{where}.case_photos: не больше 10 фото")
+        try:
+            review_n = int(raw.get("review_first_n", 0))
+        except (TypeError, ValueError) as e:
+            raise ConfigError(f"{where}.review_first_n: целое число") from e
+        if review_n < 0 or (review_n and not texts.get("thanks_review", "").strip()):
+            raise ConfigError(f"{where}.review_first_n: число ≥ 0, и нужна texts.thanks_review")
         lesson_on = raw.get("lesson", True)
         forward_buyer = raw.get("forward_buyer_messages", False)
         for name, val in (("lesson", lesson_on), ("forward_buyer_messages", forward_buyer)):
@@ -932,6 +941,7 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
             case_photos=case_photos,
             lesson=lesson_on,
             forward_buyer_messages=forward_buyer,
+            review_first_n=review_n,
             quiz=quiz,
             bundle=bundle,
             upsell=upsell,

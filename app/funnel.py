@@ -255,7 +255,31 @@ class Funnel:
             support=self.s.support_contact or self.catalog.support or "—",
             title=product.title, short=product.short, price=rub(product.price),
             care_when=self.care_when(product), ny_evenings=ny_evenings(self.today()),
+            first_n=self._first_n_mark(product),
         )
+
+    def _real_paid_count(self, product: Product) -> int:
+        r = self.db.one("SELECT COUNT(*) c FROM orders WHERE status='paid' AND is_test=0 AND product_key=?",
+                        (product.key,))
+        return int(r["c"]) if r else 0
+
+    def _first_n_mark(self, product: Product) -> str:
+        """{first_n}: пусто, пока настоящих оплат меньше review_first_n; потом строка с ним убирается."""
+        if product.review_first_n and self._real_paid_count(product) < product.review_first_n:
+            return ""
+        return NY_DROP
+
+    def _in_first_n(self, order: Order, product: Product) -> bool:
+        """Покупатель — среди первых review_first_n по настоящим оплатам (тестовый заказ — если места ещё есть)."""
+        n = product.review_first_n
+        if not n:
+            return False
+        if order.is_test:
+            return self._real_paid_count(product) < n
+        r = self.db.one("SELECT COUNT(*) c FROM orders WHERE status='paid' AND is_test=0 AND product_key=? "
+                        "AND (paid_at < ? OR (paid_at = ? AND id <= ?))",
+                        (product.key, order.paid_at, order.paid_at, order.id))
+        return bool(r) and int(r["c"]) <= n
 
     def ptext(self, product: Product, name: str, **fmt) -> str:
         """Текст продукта (welcome, pay_screen, thanks…). Кроме своих переменных в нём работают общие
@@ -975,7 +999,8 @@ class Funnel:
         дедлайне (bot.texts.followup_sale_note) — если в самом тексте уже нет {sale_until}."""
         raw = fu.text if raw is None else raw
         fmt = dict(title=product.title, short=product.short, price=rub(product.price), sale_until="",
-                   care_when=self.care_when(product), ny_evenings=ny_evenings(self.today()))
+                   care_when=self.care_when(product), ny_evenings=ny_evenings(self.today()),
+                   first_n=self._first_n_mark(product))
         days_left = None
         if product.sale_until:
             fmt["sale_until"] = product.sale_until.strftime("%d.%m")
@@ -1242,6 +1267,9 @@ class Funnel:
                 text = (self.ptext(main, "thanks_bundle") if main else "") or self.common("thanks_bundle")
             elif ready:
                 text = self.ptext(ready[0], "thanks") or self.common("thanks")
+                if order.kind == "single" and self._in_first_n(order, ready[0]):
+                    text = self.ptext(ready[0], "thanks_review")   # первым N — «пришли PDF, проверю»
+                    self.db.log_event(order.tg_id, ready[0].key, "review_invited", self.now())
             else:  # продукта уже нет в каталоге — просто благодарим
                 text = self.common("thanks")
             res = await self.m.send_text(order.tg_id, text or "Спасибо за покупку!")
@@ -1566,13 +1594,38 @@ class Funnel:
             return
         await self.show_entry(tg_id, from_text=True)
 
+    def buyer_forward_products(self, tg_id: int) -> list[Product]:
+        """Купленные продукты с forward_buyer_messages: сообщения этого человека идут админам."""
+        if not self.s.admin_ids:
+            return []
+        owned = self.db.owned_products(tg_id)
+        return [p for k in sorted(owned) if (p := self.catalog.get(k)) and p.forward_buyer_messages]
+
+    async def buyer_file(self, tg_id: int, username: str | None, first_name: str | None, caption: str | None,
+                         is_pdf: bool) -> None:
+        """Купивший прислал файл или фото (сам файл бот уже переслал админам): подпись админу с id и /reply,
+        человеку — короткое «получила» (texts.buyer_file_ack)."""
+        prods = self.buyer_forward_products(tg_id)
+        if not prods:
+            return
+        who = html.escape(" ".join(x for x in (first_name, f"@{username}" if username else "") if x) or "без имени")
+        self.db.log_event(tg_id, prods[0].key, "review_file" if is_pdf else "buyer_message", self.now())
+        note = f"\n\n{html.escape(caption)}" if caption else ""
+        await self.notify_admins(
+            f"📎 {'Файл на проверку' if is_pdf else 'Фото/файл'} от покупателя ({', '.join(p.short for p in prods)}): "
+            f"{who}, id {tg_id} — переслан выше.{note}\n\n"
+            + ("Проверка: лист из 5 пунктов, ответ — " if is_pdf else "Ответить: ")
+            + f"<code>/reply {tg_id} текст</code>")
+        ack = self.ptext(prods[0], "buyer_file_ack").strip()
+        if ack:
+            self._send_result(tg_id, await self.m.send_text(tg_id, ack))
+
     async def _forward_from_buyer(self, tg_id: int, username: str | None, first_name: str | None,
                                   text: str | None) -> bool:
         """Купил продукт с forward_buyer_messages — его сообщение уходит админам (ответ: /reply <id> текст),
         автоответа «файлы по ссылке» нет. True — переслали."""
-        owned = self.db.owned_products(tg_id)
-        prods = [p for k in sorted(owned) if (p := self.catalog.get(k)) and p.forward_buyer_messages]
-        if not prods or not self.s.admin_ids:
+        prods = self.buyer_forward_products(tg_id)
+        if not prods:
             return False
         who = html.escape(" ".join(x for x in (first_name, f"@{username}" if username else "") if x) or "без имени")
         body = html.escape(text) if text else "[фото, файл или стикер — бот пересылает только текст]"
@@ -1591,7 +1644,8 @@ class Funnel:
         res = await self.m.send_text(tg_id, html.escape(text))
         self._send_result(tg_id, res)
         if res == OK:
-            self.db.log_event(tg_id, None, "admin_reply", self.now())
+            prods = self.buyer_forward_products(tg_id)
+            self.db.log_event(tg_id, prods[0].key if prods else None, "admin_reply", self.now())
             return f"Отправлено пользователю {tg_id}."
         return f"Не отправлено ({res})" + (": человек заблокировал бота." if res == BLOCKED else ".")
 
@@ -2234,6 +2288,13 @@ class Funnel:
                                  f"{test_filter} AND tg_id IN ({marks})", (key, *ids))
                     offer_d, click_d = reach("event='offer'"), reach("event LIKE 'pay_click_%'")
                     lines.append(f"    {d.strftime('%d.%m')}: {len(ids)} → {offer_d} → {click_d} → {paid_d}")
+            if p.review_first_n or p.forward_buyer_messages:
+                ev_n = lambda ev: cnt("SELECT COUNT(*) FROM events WHERE product_key=? AND event=?", (key, ev))  # noqa: E731
+                invited = cnt("SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND event='review_invited'",
+                              (key,))
+                lines.append(f"  Проверка файла (первым {p.review_first_n}): пригласили {invited}, "
+                             f"файлов на проверку: {ev_n('review_file')}, сообщений: {ev_n('buyer_message')}, "
+                             f"ответов: {ev_n('admin_reply')}")
             if not p.active:
                 asked = cnt("SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND event='coming_soon'", (key,))
                 lines.append(f"  Спрашивали, пока не готов (людей): {asked}")

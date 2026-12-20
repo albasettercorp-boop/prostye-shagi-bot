@@ -619,7 +619,7 @@ async def test_course_by_link_has_no_quiz(fn, messenger, db):
     messenger.clear()
     await tick(fn, 1)
     o = messenger.to(U)[-1]
-    assert o["text"].startswith("Когда вышел ролик") and rub(1990) in o["text"]
+    assert o["text"].startswith("До Нового года — свои деньги") and rub(1990) in o["text"]
     assert labels(o) == [[f"Оплатить — {rub(1990)}"]] and "/pay/" in o["kb"][0][0].url
     jobs = db.q("SELECT step FROM scheduled WHERE tg_id=? AND product_key='mama' AND kind='followup'", (U,))
     assert [r["step"] for r in jobs] == [0, 1, 2, 3, 4]
@@ -661,7 +661,7 @@ async def test_planner_quiz_does_not_disturb_course(fn, messenger, db):
     await fn.start(U, "user", "Аня", "mama")
     assert messenger.to(U)[-1]["caption"].startswith("Держи подарок") and cbs(messenger.to(U)[-1]) == []
     await tick(fn, 1)
-    assert messenger.to(U)[-1]["text"].startswith("Когда вышел ролик")
+    assert messenger.to(U)[-1]["text"].startswith("До Нового года — свои деньги")
     assert db.get_quiz(U, KEY)["step"] == 3 and db.get_quiz(U, "mama") is None
     await fn.handle_text(U, "user", "Аня", "да")                 # «да» — ответ в тест планера, курс не трогает
     assert db.get_quiz(U, KEY)["answers"] == "".join(map(str, vals[:4]))

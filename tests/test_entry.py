@@ -314,7 +314,7 @@ async def test_shipped_upsells_after_purchase(settings, db, messenger, clock, tm
     assert [b.text for row in screen["kb"] for b in row] == ["Оплатить — 1\xa0990\xa0₽"]
 
     await buy(funnel, "s", "mama", tg=1)            # гайд — планер после покупки больше не предлагаем
-    assert texts(messenger, 1)[-1].startswith("Готово, гайд твой")
+    assert any(t.startswith("Гайд твой 🎉") for t in texts(messenger, 1))
     assert not any("планер" in t.lower() for t in texts(messenger, 1))
 
     await funnel.show_pay_screen(3, "plan2027")     # у планера комплекта нет

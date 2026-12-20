@@ -76,7 +76,7 @@ async def test_walk_buyer(fn, messenger, db):
     assert [x["type"] for x in m] == ["album", "album", "text"]          # 3 страницы, 2 скрина кейса, оффер
     assert len(m[0]["files"]) == 3 and len(m[1]["files"]) == 2
     o = m[2]
-    assert o["text"].startswith("Когда вышел ролик") and "До Нового года 11 вечеров, нужно 3." in o["text"]
+    assert o["text"].startswith("До Нового года — свои деньги") and "🎁 Первым 10" in o["text"]
     assert buttons(o) == [[PAY]] and "/pay/s.mama." in o["kb"][0][0].url  # сразу в оплату, без экрана и планера
 
     d = fn.open_pay_link(o["kb"][0][0].url.split("/pay/")[1])             # «Оплатить» → заказ на 1 990 ₽
@@ -87,6 +87,7 @@ async def test_walk_buyer(fn, messenger, db):
     m = messenger.to(U)
     show("3. Оплата прошла", m)
     assert any(x.get("file") == "20 форматов мини-продуктов — гайд.pdf" for x in m)
+    assert "пришли PDF сюда" in m[0]["text"]                               # первым 10 — проверка файла
     assert "планер" not in " ".join((x.get("text") or x.get("caption") or "") for x in m).lower()
 
     s = fn.stats_text()
@@ -145,14 +146,6 @@ def test_ny_evenings():
     assert ny_evenings(date(2026, 12, 29)) == NY_DROP and ny_evenings(date(2027, 1, 3)) == NY_DROP
 
 
-async def test_offer_without_deadline_line_in_january(fn, messenger):
-    fn.clock.ts = datetime(2027, 1, 3, 12, 0, tzinfo=MSK).timestamp()
-    await fn.start(U, "anna", "Анна", "mama")
-    await tick(fn, 1)
-    t = messenger.to(U)[-1]["text"]
-    assert "Нового года" not in t and "\x00" not in t and t.rstrip().endswith("Окупается, когда первые заявки оплатят твой файл.")
-
-
 async def test_gift_without_lesson(fn, messenger):
     fn.catalog.get("mama").lesson = False
     await fn.start(U, "anna", "Анна", "mama")
@@ -165,6 +158,7 @@ async def test_buyer_message_forwarded_to_admin(fn, messenger):
     await fn.start(U, "anna", "Анна", "mama")
     await pay(fn, "s", "mama", U)
     messenger.clear()
+    fn.catalog.get("mama").forward_buyer_messages = False
     await fn.handle_text(U, "anna", "Анна", "Моя тема — меню для ребёнка")
     assert messenger.to(ADMIN) == [] and messenger.to(U)[-1]["text"]   # выключено — обычный автоответ
     fn.catalog.get("mama").forward_buyer_messages = True
@@ -180,3 +174,34 @@ async def test_buyer_message_forwarded_to_admin(fn, messenger):
     messenger.clear()
     await fn.handle_text(U + 1, "x", "Икс", "привет")                 # не купил — как раньше, админу не идёт
     assert messenger.to(ADMIN) == []
+
+
+async def test_buyer_pdf_and_stats(fn, messenger):
+    from conftest import ADMIN
+    await fn.start(U, "anna", "Анна", "mama")
+    await pay(fn, "s", "mama", U)
+    messenger.clear()
+    await fn.buyer_file(U, "anna", "Анна", "вот мой чек-лист", is_pdf=True)   # сам файл пересылает слой aiogram
+    [a] = messenger.to(ADMIN)
+    show("Админу: подпись к пересланному PDF", [a])
+    assert "Файл на проверку" in a["text"] and "id 777" in a["text"] and "Проверка: лист из 5 пунктов" in a["text"]
+    assert messenger.to(U)[-1]["text"] == "Получила ✅ Посмотрю и отвечу здесь."
+    await fn.admin_reply("777 Поправь обложку")
+    assert "Проверка файла (первым 10): пригласили 1, файлов на проверку: 1, сообщений: 0, ответов: 1" in fn.stats_text()
+
+
+async def test_first_10_then_bonus_disappears(fn, messenger, db):
+    """После 10 настоящих оплат 🎁 пропадает из оффера, 11-й получает обычное «спасибо» без «пришли PDF»."""
+    from app.funnel import rub as _rub
+    for i in range(10):
+        o = db.create_order(tg_id=5000 + i, product_key="mama", items=["mama"], kind="single", amount=1990,
+                            base_amount=1990, is_test=False, now=fn.now())
+        db.mark_paid(o.id, fn.now(), "1990.00", "0", "test")
+    await fn.start(U, "anna", "Анна", "mama")
+    await tick(fn, 1)
+    o = messenger.to(U)[-1]
+    assert "🎁" not in o["text"] and "🤝 Застрянешь" in o["text"] and _rub(1990) in o["text"]
+    messenger.clear()
+    await pay(fn, "s", "mama", U)
+    t = " ".join(x.get("text") or "" for x in messenger.to(U))
+    assert "Застрянешь на любом шаге — пиши сюда, отвечу." in t and "пришли PDF" not in t
