@@ -533,6 +533,9 @@ class Product:
     # (один раз) + скрины кейса case_photos + texts.magnet_offer с одной кнопкой «Оплатить» сразу в оплату.
     offer_delay_sec: int = 60
     case_photos: list[FileSpec] = field(default_factory=list)
+    lesson: bool = True             # gift_offer: слать урок video первым, к подписи подарка — texts.lesson_line
+    # Сообщения купившего (текст, фото…) — админу с командой /reply, без автоответа. Включать по «да» Владимира.
+    forward_buyer_messages: bool = False
     quiz: Quiz | None = None                                  # самотест кнопками в боте вместо выдачи PDF на /start
     care_start: date | None = None  # день 1 отсчёта after_days, если куплено раньше этой даты
     followups: list[Followup] = field(default_factory=list)
@@ -886,6 +889,11 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
             raise ConfigError(f"{where}.case_photos: только вместе с flow: gift_offer")
         if len(case_photos) > 10:
             raise ConfigError(f"{where}.case_photos: не больше 10 фото")
+        lesson_on = raw.get("lesson", True)
+        forward_buyer = raw.get("forward_buyer_messages", False)
+        for name, val in (("lesson", lesson_on), ("forward_buyer_messages", forward_buyer)):
+            if not isinstance(val, bool):
+                raise ConfigError(f"{where}.{name}: true или false")
         try:
             offer_delay = int(raw.get("offer_delay_sec", 60))
         except (TypeError, ValueError) as e:
@@ -922,6 +930,8 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
             bonus_files=bonus_files,
             offer_delay_sec=offer_delay,
             case_photos=case_photos,
+            lesson=lesson_on,
+            forward_buyer_messages=forward_buyer,
             quiz=quiz,
             bundle=bundle,
             upsell=upsell,

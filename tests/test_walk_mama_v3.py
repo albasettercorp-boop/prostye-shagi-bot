@@ -60,9 +60,10 @@ async def tick(fn, minutes):
 async def test_walk_buyer(fn, messenger, db):
     await fn.start(U, "anna", "Анна", "mama-test")
     m = messenger.to(U)
-    show("1. /start по ссылке mama-test — подарок", m)
-    assert [x["type"] for x in m] == ["file", "video"]
-    assert m[0]["file"] == "3_промпта_бесплатно.pdf" and m[0]["caption"].startswith("Держи подарок 🎁")
+    show("1. /start по ссылке mama-test — подарок: урок и сразу под ним PDF", m)
+    assert [x["type"] for x in m] == ["video", "file"]
+    assert m[1]["file"] == "3_промпта_бесплатно.pdf" and m[1]["caption"].startswith("Держи подарок 🎁")
+    assert m[1]["caption"].rstrip().endswith("А в видео — как такие файлы продают без лица ▶️")
     assert all(not x["kb"] for x in m)                                    # без кнопок
     assert db.q("SELECT 1 FROM events WHERE tg_id=? AND event='src:test'", (U,))
 
@@ -72,10 +73,10 @@ async def test_walk_buyer(fn, messenger, db):
     await tick(fn, 0.5)
     m = messenger.to(U)
     show("2. Через минуту — оффер", m)
-    assert [x["type"] for x in m] == ["album", "photo", "text"]          # 3 страницы, скрин кейса, оффер
-    assert len(m[0]["files"]) == 3
+    assert [x["type"] for x in m] == ["album", "album", "text"]          # 3 страницы, 2 скрина кейса, оффер
+    assert len(m[0]["files"]) == 3 and len(m[1]["files"]) == 2
     o = m[2]
-    assert o["text"].startswith("Когда вышел ролик") and "до Нового года 11 вечеров" in o["text"]
+    assert o["text"].startswith("Когда вышел ролик") and "До Нового года 11 вечеров, нужно 3." in o["text"]
     assert buttons(o) == [[PAY]] and "/pay/s.mama." in o["kb"][0][0].url  # сразу в оплату, без экрана и планера
 
     d = fn.open_pay_link(o["kb"][0][0].url.split("/pay/")[1])             # «Оплатить» → заказ на 1 990 ₽
@@ -119,7 +120,7 @@ async def test_walk_no_buy_followups(fn, messenger, db):
     await fn.start(U, "anna", "Анна", "mama-a")
     m = messenger.to(U)
     show("Снова пришла по ссылке — сразу оффер, страницы второй раз не шлём", m)
-    assert [x["type"] for x in m] == ["photo", "text"] and buttons(m[-1]) == [[PAY]]
+    assert [x["type"] for x in m] == ["album", "text"] and buttons(m[-1]) == [[PAY]]
 
 
 async def test_walk_old_v2_buttons(fn, messenger):
@@ -148,4 +149,33 @@ async def test_offer_without_deadline_line_in_january(fn, messenger):
     await fn.start(U, "anna", "Анна", "mama")
     await tick(fn, 1)
     t = messenger.to(U)[-1]["text"]
-    assert "Нового года" not in t and "\x00" not in t and t.rstrip().endswith("гайд придёт сюда сразу.")
+    assert "Нового года" not in t and "\x00" not in t and t.rstrip().endswith("Окупается, когда первые заявки оплатят твой файл.")
+
+
+async def test_gift_without_lesson(fn, messenger):
+    fn.catalog.get("mama").lesson = False
+    await fn.start(U, "anna", "Анна", "mama")
+    [f] = messenger.to(U)
+    assert f["type"] == "file" and "в видео" not in f["caption"]
+
+
+async def test_buyer_message_forwarded_to_admin(fn, messenger):
+    from conftest import ADMIN
+    await fn.start(U, "anna", "Анна", "mama")
+    await pay(fn, "s", "mama", U)
+    messenger.clear()
+    await fn.handle_text(U, "anna", "Анна", "Моя тема — меню для ребёнка")
+    assert messenger.to(ADMIN) == [] and messenger.to(U)[-1]["text"]   # выключено — обычный автоответ
+    fn.catalog.get("mama").forward_buyer_messages = True
+    messenger.clear()
+    await fn.handle_text(U, "anna", "Анна", "Моя тема — <меню> для ребёнка")
+    assert messenger.to(U) == []                                       # без автоответа
+    [a] = messenger.to(ADMIN)
+    show("Админу: сообщение покупателя", [a])
+    assert "Анна @anna, id 777" in a["text"] and "&lt;меню&gt;" in a["text"] and "/reply 777" in a["text"]
+    assert await fn.admin_reply("777 Бери «чек-лист»") == "Отправлено пользователю 777."
+    assert messenger.to(U)[-1]["text"] == "Бери «чек-лист»"
+    assert await fn.admin_reply("777") == "Формат: /reply <id> <текст>"
+    messenger.clear()
+    await fn.handle_text(U + 1, "x", "Икс", "привет")                 # не купил — как раньше, админу не идёт
+    assert messenger.to(ADMIN) == []

@@ -831,14 +831,26 @@ class Funnel:
 
     # ---- flow: gift_offer (короткая цепочка, 20.12.2026): подарок → через минуту оффер → ЮKassa
     async def _gift_entry(self, tg_id: int, product: Product, gift_was_sent: bool) -> None:
-        """/start: сообщение 1 — подарок без кнопок (лид-магнит, bonus_files, урок). Через offer_delay_sec
+        """/start: подарок без кнопок — урок video (если lesson), сразу под ним лид-магнит с подписью
+        texts.magnet_caption (+ texts.lesson_line, если урок есть), затем bonus_files. Через offer_delay_sec
         планировщик шлёт оффер (job kind=offer). Подарок уже был — сразу оффер, файлы повторно не шлём."""
         key = product.key
         if gift_was_sent:
             self.db.log_event(tg_id, key, "start_repeat_offer", self.now())
             await self._send_pay_offer(tg_id, product)
             return
-        res = await self._send_lead_file(tg_id, product, self.ptext(product, "magnet_caption").rstrip())
+        caption = self.ptext(product, "magnet_caption").rstrip()
+        if product.lesson and product.video:
+            if product.video.exists:
+                res = await self.m.send_video(tg_id, product.video, product.video.caption)
+                self._send_result(tg_id, res)
+                if res == BLOCKED:
+                    return
+                if res == OK and self.ptext(product, "lesson_line").strip():
+                    caption = f"{caption}\n{self.ptext(product, 'lesson_line').strip()}"
+            else:
+                log.warning("Нет файла видео-урока: %s", product.video.path)
+        res = await self._send_lead_file(tg_id, product, caption)
         if res == BLOCKED:
             return
         if res == OK:
@@ -847,15 +859,6 @@ class Funnel:
         self.db.log_event(tg_id, key, "gift", now)
         if await self._send_bonus(tg_id, product, self.ptext(product, "bonus_caption").rstrip()) == BLOCKED:
             return
-        if product.video:
-            caption = product.video.caption or self.ptext(product, "welcome").rstrip()
-            if product.video.exists:
-                res = await self.m.send_video(tg_id, product.video, caption)
-                self._send_result(tg_id, res)
-                if res == BLOCKED:
-                    return
-            else:
-                log.warning("Нет файла видео-урока: %s", product.video.path)
         self.schedule_followups(tg_id, product, now)
         if product.offer_delay_sec:
             self.db.schedule(tg_id, key, "offer", 0, now + product.offer_delay_sec, now)
@@ -1559,7 +1562,38 @@ class Funnel:
         if match:
             await self.show_type(tg_id, match[0].key, match[1].key)
             return
+        if await self._forward_from_buyer(tg_id, username, first_name, text):
+            return
         await self.show_entry(tg_id, from_text=True)
+
+    async def _forward_from_buyer(self, tg_id: int, username: str | None, first_name: str | None,
+                                  text: str | None) -> bool:
+        """Купил продукт с forward_buyer_messages — его сообщение уходит админам (ответ: /reply <id> текст),
+        автоответа «файлы по ссылке» нет. True — переслали."""
+        owned = self.db.owned_products(tg_id)
+        prods = [p for k in sorted(owned) if (p := self.catalog.get(k)) and p.forward_buyer_messages]
+        if not prods or not self.s.admin_ids:
+            return False
+        who = html.escape(" ".join(x for x in (first_name, f"@{username}" if username else "") if x) or "без имени")
+        body = html.escape(text) if text else "[фото, файл или стикер — бот пересылает только текст]"
+        self.db.log_event(tg_id, prods[0].key, "buyer_message", self.now())
+        await self.notify_admins(
+            f"✉️ Покупатель ({', '.join(p.short for p in prods)}): {who}, id {tg_id}\n\n{body}\n\n"
+            f"Ответить: <code>/reply {tg_id} текст</code>")
+        return True
+
+    async def admin_reply(self, args: str | None) -> str:
+        """Админ-команда /reply <id> <текст>: сообщение человеку от имени бота."""
+        parts = (args or "").strip().split(maxsplit=1)
+        if len(parts) < 2 or not parts[0].isdigit():
+            return "Формат: /reply <id> <текст>"
+        tg_id, text = int(parts[0]), parts[1]
+        res = await self.m.send_text(tg_id, html.escape(text))
+        self._send_result(tg_id, res)
+        if res == OK:
+            self.db.log_event(tg_id, None, "admin_reply", self.now())
+            return f"Отправлено пользователю {tg_id}."
+        return f"Не отправлено ({res})" + (": человек заблокировал бота." if res == BLOCKED else ".")
 
     def _type_from_text(self, tg_id: int, text: str | None):
         """Человек сам написал название типа («Туман», «стёкло», "«Тишина»") — тот же ответ, что на кнопку.

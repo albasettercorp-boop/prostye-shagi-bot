@@ -102,7 +102,7 @@ async def test_set_my_commands_scopes():
     assert isinstance(calls[0].scope, BotCommandScopeDefault)
     assert [c.command for c in calls[0].commands] == ["start", "files", "help"]
     assert isinstance(calls[1].scope, BotCommandScopeChat) and calls[1].scope.chat_id == ADMIN
-    assert [c.command for c in calls[1].commands] == ["start", "files", "help", "stats", "day", "src", "notify_release"]
+    assert [c.command for c in calls[1].commands] == ["start", "files", "help", "stats", "day", "src", "notify_release", "reply"]
 
 
 async def test_notify_release_admin_only_and_carestop_and_code_word(funnel, messenger):
