@@ -72,11 +72,11 @@ async def test_walk_buyer(fn, messenger, db):
     assert db.q("SELECT 1 FROM events WHERE tg_id=? AND event='src:test'", (U,))
 
     messenger.clear()
-    await tick(fn, 0.5)
-    assert messenger.to(U) == []                                          # через 30 с оффера ещё нет
-    await tick(fn, 0.5)
+    await tick(fn, 0.25)
+    assert messenger.to(U) == []                                          # через 15 с оффера ещё нет
+    await tick(fn, 0.25)
     m = messenger.to(U)
-    show("2. Через минуту — оффер", m)
+    show("2. Через 30 с — оффер", m)
     assert [x["type"] for x in m] == ["album", "text"]                   # 2 скрина кейса, оффер (страниц гайда нет)
     assert len(m[0]["files"]) == 2 and p_album_none(fn)
     o = m[1]
