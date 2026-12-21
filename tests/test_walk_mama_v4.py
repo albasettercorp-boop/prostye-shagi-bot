@@ -66,7 +66,7 @@ async def test_question_then_answer_then_offer(fn, messenger, db):
     m = messenger.to(U)
     show("2. Нажала кнопку 2 — ответ и сразу оффер", m)
     assert m[0]["text"].startswith("У моего аккаунта без лица в день выхода ролика было 31 подписчик, рекламы нет.")
-    assert "С одного ролика — 1 500 просмотров, и больше 20 человек сами написали «ГАЙД»." in m[0]["text"]
+    assert "С одного ролика — почти 1 400 просмотров, и больше 20 человек сами написали «ГАЙД»." in m[0]["text"]
     assert "{" not in m[0]["text"] and m[0]["text"].endswith("Вот что внутри 👇")
     assert is_offer(m[-1]) and q["kb"] == []                     # у вопроса кнопки убраны
     assert db.has_event(U, "mama", "question_answer_1")
