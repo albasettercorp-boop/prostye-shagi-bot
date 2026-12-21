@@ -161,6 +161,11 @@ def ny_evenings(today: date) -> str:
     return f"{n} {word}"
 
 
+def plural_ru(n: int, one: str, few: str, many: str) -> str:
+    return one if n % 10 == 1 and n % 100 != 11 else (
+        few if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else many)
+
+
 def drop_ny_lines(text: str) -> str:
     if NY_DROP not in text:
         return text
@@ -907,13 +912,22 @@ class Funnel:
         if not pq or not product.is_on_sale(self.today()) or self._event_after(tg_id, key, "offer", "gift"):
             return "skipped"
         kb = [[Button(b.label, callback=f"pq:{key}:{i}")] for i, b in enumerate(pq.buttons)]
-        res = await self.m.send_text(tg_id, pq.text, kb)
+        res = await self.m.send_text(tg_id, self.pq_text(pq, pq.text), kb)
         self._send_result(tg_id, res)
         if res != OK:
             return "failed"
         self.db.log_event(tg_id, key, "question_shown", now)
-        self.db.schedule(tg_id, key, "offer", 0, now + pq.timeout_sec, now)
+        self.db.schedule(tg_id, key, "offer", 1, now + pq.timeout_sec, now)   # step 1 — страховочный
         return "sent"
+
+    @staticmethod
+    def pq_text(pq, tpl: str) -> str:
+        """Текст вопроса/ответа с цифрами кейса: {podp} → «31 подписчик» (склонение по числу), {views}, {zayavki}."""
+        fmt = dict(pq.case)
+        if fmt.get("podp", "").isdigit():
+            n = int(fmt["podp"])
+            fmt["podp"] = f"{n} {plural_ru(n, 'подписчик', 'подписчика', 'подписчиков')}"
+        return Funnel._fmt(tpl, fmt)
 
     async def pre_answer(self, tg_id: int, key: str, idx: int, message_id: int | None = None) -> str | None:
         """Нажата кнопка вопроса перед оффером: ответ под кнопку → сразу оффер; страховочный оффер отменяем.
@@ -931,7 +945,7 @@ class Funnel:
             self.db.cancel_jobs(tg_id, key, "offer", now)
             if message_id:
                 await self.m.remove_keyboard(tg_id, message_id)
-            res = await self.m.send_text(tg_id, pq.buttons[idx].answer)
+            res = await self.m.send_text(tg_id, self.pq_text(pq, pq.buttons[idx].answer))
             self._send_result(tg_id, res)
             if res == BLOCKED:
                 return None
@@ -1458,6 +1472,12 @@ class Funnel:
             if product.pre_question and self._event_after(tg_id, key, "offer", "question_shown") \
                     and self.db.has_event(tg_id, key, "question_shown"):
                 return "skipped"   # оффер уже пришёл после вопроса (кнопка в PDF) — страховочный не нужен
+            if product.pre_question and job["step"] == 1 and product.pre_question.timeout_text:
+                res = await self.m.send_text(tg_id, self.pq_text(product.pre_question, product.pre_question.timeout_text))
+                self._send_result(tg_id, res)
+                if res != OK:
+                    return "failed"
+                self.db.log_event(tg_id, key, "question_timeout", now)
             res = await self._send_pay_offer(tg_id, product)
             return "sent" if res == OK else ("skipped" if res is None else "failed")
         if job["kind"] == "upsell_reminder":

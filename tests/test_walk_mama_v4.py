@@ -65,7 +65,9 @@ async def test_question_then_answer_then_offer(fn, messenger, db):
     await fn.pre_answer(U, "mama", 1, q["id"])
     m = messenger.to(U)
     show("2. Нажала кнопку 2 — ответ и сразу оффер", m)
-    assert m[0]["text"] == pq.buttons[1].answer
+    assert m[0]["text"].startswith("У моего аккаунта без лица в день выхода ролика было 31 подписчик, рекламы нет.")
+    assert "С одного ролика — 1 500 просмотров, и больше 20 человек сами написали «ГАЙД»." in m[0]["text"]
+    assert "{" not in m[0]["text"] and m[0]["text"].endswith("Вот что внутри 👇")
     assert is_offer(m[-1]) and q["kb"] == []                     # у вопроса кнопки убраны
     assert db.has_event(U, "mama", "question_answer_1")
 
@@ -87,8 +89,8 @@ async def test_no_answer_offer_after_hour(fn, messenger):
     assert messenger.to(U) == []
     await tick(fn, 1)
     m = messenger.to(U)
-    show("Не нажала за час — оффер как раньше", m)
-    assert is_offer(m[-1])
+    show("Не нажала за час — страховка и оффер", m)
+    assert m[0]["text"].startswith("Промпт 1 уже попробовала?") and is_offer(m[-1])
     messenger.clear()
     await fn.pre_answer(U, "mama", 0)                             # нажала потом — ответ и оффер ещё раз
     assert is_offer(messenger.to(U)[-1])
@@ -137,3 +139,10 @@ def test_pre_question_config_checks(tmp_path):
     (tmp_path / "p.yaml").write_text(bad, encoding="utf-8")
     with pytest.raises(ConfigError, match="timeout_sec"):
         load_catalog(tmp_path / "p.yaml", tmp_path)
+
+
+def test_podp_declension():
+    from app.config import PreQuestion, PreQuestionButton
+    for n, word in ((31, "31 подписчик"), (22, "22 подписчика"), (11, "11 подписчиков"), (105, "105 подписчиков")):
+        pq = PreQuestion(text="x", buttons=[PreQuestionButton("a", "b")], case={"podp": str(n)})
+        assert Funnel.pq_text(pq, "было {podp}.") == f"было {word}."

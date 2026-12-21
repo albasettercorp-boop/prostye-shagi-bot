@@ -520,6 +520,8 @@ class PreQuestion:
     buttons: list[PreQuestionButton]
     delay_sec: int = 600
     timeout_sec: int = 3600
+    timeout_text: str = ""          # не нажала за timeout_sec — это сообщение, затем оффер
+    case: dict[str, str] = field(default_factory=dict)   # цифры кейса для {podp} {views} {zayavki} (даёт Коуч)
 
 
 @dataclass
@@ -701,7 +703,14 @@ def _pre_question(raw: Any, where: str) -> PreQuestion | None:
         raise ConfigError(f"{where}: delay_sec и timeout_sec — целые секунды") from e
     if not 0 <= delay <= 86400 or not 60 <= timeout <= 86400:
         raise ConfigError(f"{where}: delay_sec 0–86400, timeout_sec 60–86400")
-    return PreQuestion(text=text, buttons=buttons, delay_sec=delay, timeout_sec=timeout)
+    case = raw.get("case") or {}
+    if not isinstance(case, dict):
+        raise ConfigError(f"{where}.case: словарь цифр кейса (podp, views, zayavki)")
+    if "podp" in case and not str(case["podp"]).strip().isdigit():
+        raise ConfigError(f"{where}.case.podp: целое число подписчиков")
+    return PreQuestion(text=text, buttons=buttons, delay_sec=delay, timeout_sec=timeout,
+                       timeout_text=str(raw.get("timeout_text") or "").rstrip(),
+                       case={str(k): str(v) for k, v in case.items()})
 
 
 def _file(raw: dict | None, where: str, root: Path) -> FileSpec | None:
