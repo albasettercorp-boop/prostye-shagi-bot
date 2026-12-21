@@ -506,6 +506,22 @@ def _parse_date(value: Any, where: str) -> date:
         raise ConfigError(f"{where}: дата в формате ГГГГ-ММ-ДД, сейчас: {value!r}") from e
 
 
+@dataclass(frozen=True)
+class PreQuestionButton:
+    label: str      # текст кнопки
+    answer: str     # ответ бота под кнопку, перед оффером
+
+
+@dataclass(frozen=True)
+class PreQuestion:
+    """Вопрос перед оффером (gift_offer, ставка №1 Коуча 21.12.2026): через delay_sec после подарка — text
+    с кнопками; нажатие → answer этой кнопки и сразу оффер. Не нажала за timeout_sec — оффер как обычно."""
+    text: str
+    buttons: list[PreQuestionButton]
+    delay_sec: int = 600
+    timeout_sec: int = 3600
+
+
 @dataclass
 class Product:
     key: str
@@ -534,6 +550,7 @@ class Product:
     offer_delay_sec: int = 60
     case_photos: list[FileSpec] = field(default_factory=list)
     lesson: bool = True             # gift_offer: слать урок video первым, подпись PDF — texts.lesson_caption
+    pre_question: PreQuestion | None = None   # gift_offer: вопрос с кнопками перед оффером (см. PreQuestion)
     # Сообщения купившего (текст, фото…) — админу с командой /reply, без автоответа. Включать по «да» Владимира.
     forward_buyer_messages: bool = False
     # Проверка файла первым N купившим (20.12.2026): им «спасибо» texts.thanks_review вместо thanks, а пока
@@ -590,6 +607,7 @@ class Catalog:
     care_send_time: tuple[int, int] = (12, 0)
     start_mode: str = "link"                # link | menu (см. START_MODES)
     reply_cooldown_minutes: float = 10.0    # ответ на произвольный текст — не чаще раза в N минут на человека
+    stats_exclude: frozenset[int] = frozenset()   # tg_id тестовых аккаунтов: не считать в шагах /stats
     # Профиль бота (ставит сам бот при запуске, если изменилось): аватарка .jpg, описание до «Запустить»
     # (до 512 знаков) и короткое описание в профиле (до 120 знаков). Общие для всех продуктов — бот один.
     avatar: Path | None = None
@@ -656,6 +674,34 @@ def check_rk_description(text: str, where: str) -> str:
             f"Сейчас: {text!r}"
         )
     return text
+
+
+def _pre_question(raw: Any, where: str) -> PreQuestion | None:
+    if not raw:
+        return None
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}: ожидается словарь (text, buttons, delay_sec, timeout_sec)")
+    text = str(raw.get("text") or "").strip()
+    if not text:
+        raise ConfigError(f"{where}.text: текст вопроса обязателен")
+    btns = raw.get("buttons") or []
+    if not isinstance(btns, list) or not 1 <= len(btns) <= 4:
+        raise ConfigError(f"{where}.buttons: от 1 до 4 кнопок")
+    buttons = []
+    for i, b in enumerate(btns):
+        if not isinstance(b, dict) or not str(b.get("label") or "").strip() or not str(b.get("answer") or "").strip():
+            raise ConfigError(f"{where}.buttons[{i}]: нужны label и answer")
+        label = str(b["label"]).strip()
+        if len(label) > 64:
+            raise ConfigError(f"{where}.buttons[{i}].label: до 64 знаков")
+        buttons.append(PreQuestionButton(label=label, answer=str(b["answer"]).rstrip()))
+    try:
+        delay, timeout = int(raw.get("delay_sec", 600)), int(raw.get("timeout_sec", 3600))
+    except (TypeError, ValueError) as e:
+        raise ConfigError(f"{where}: delay_sec и timeout_sec — целые секунды") from e
+    if not 0 <= delay <= 86400 or not 60 <= timeout <= 86400:
+        raise ConfigError(f"{where}: delay_sec 0–86400, timeout_sec 60–86400")
+    return PreQuestion(text=text, buttons=buttons, delay_sec=delay, timeout_sec=timeout)
 
 
 def _file(raw: dict | None, where: str, root: Path) -> FileSpec | None:
@@ -909,6 +955,9 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
             raise ConfigError(f"{where}.offer_delay_sec: целое число секунд") from e
         if not 0 <= offer_delay <= 3600:
             raise ConfigError(f"{where}.offer_delay_sec: от 0 до 3600 секунд")
+        pre_question = _pre_question(raw.get("pre_question"), f"{where}.pre_question")
+        if pre_question and flow != "gift_offer":
+            raise ConfigError(f"{where}.pre_question: только для flow: gift_offer")
         try:
             lesson_delay = float(raw.get("lesson_delay_sec", 4))
         except (TypeError, ValueError) as e:
@@ -940,6 +989,7 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
             offer_delay_sec=offer_delay,
             case_photos=case_photos,
             lesson=lesson_on,
+            pre_question=pre_question,
             forward_buyer_messages=forward_buyer,
             review_first_n=review_n,
             quiz=quiz,
@@ -1064,7 +1114,12 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
         raise ConfigError(f"bot.description: до 512 знаков, сейчас {len(description)}")
     if len(short_description) > 120:
         raise ConfigError(f"bot.short_description: до 120 знаков, сейчас {len(short_description)}")
+    try:
+        stats_exclude = frozenset(int(x) for x in (bot.get("stats_exclude") or []))
+    except (TypeError, ValueError) as e:
+        raise ConfigError("bot.stats_exclude: список tg_id (чисел)") from e
     return Catalog(
+        stats_exclude=stats_exclude,
         avatar=avatar, description=description, short_description=short_description,
         bot_name=str(bot.get("name") or "Бот"),
         common={str(k): str(v) for k, v in (bot.get("texts") or {}).items()},

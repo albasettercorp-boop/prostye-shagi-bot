@@ -47,6 +47,7 @@ def clock():
 def fn(tmp_path, settings, db, messenger, clock):
     cat = load_catalog(ROOT / "products.yaml", tmp_path)
     p = cat.get("mama")
+    p.pre_question = None   # этот проход — цепочка без вопроса (оффер через 30 с); вопрос — test_walk_mama_v4.py
     specs = [p.lead_magnet, p.paid, p.video, *p.case_photos,
              *[f.photo for f in p.followups if f.photo]]
     for s in specs:

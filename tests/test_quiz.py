@@ -610,14 +610,20 @@ async def test_product_without_quiz_works_as_before(fn, messenger, db, cat):
 
 
 async def test_course_by_link_has_no_quiz(fn, messenger, db):
-    """Гайд, короткая цепочка (20.12.2026): подарок без кнопок → через минуту оффер с одной кнопкой «Оплатить»
-    сразу в оплату → 5 дожимов с той же кнопкой. Самотеста нет."""
+    """Гайд, короткая цепочка (20.12.2026): подарок без кнопок → через 10 мин вопрос с кнопками (ставка №1,
+    21.12.2026) → не нажала за час — оффер с одной кнопкой «Оплатить» сразу в оплату → 5 дожимов. Самотеста нет."""
     await fn.start(U, "user", "Аня", "mama")
     [f0] = messenger.to(U)                                  # урока в тестах нет — только PDF
     assert f0["type"] == "file" and f0["file"] == "3_промпта_бесплатно.pdf" and f0["kb"] == []
     assert f0["caption"].startswith("Держи подарок 🎁") and "1 990" not in f0["caption"]
     messenger.clear()
     await tick(fn, 1)
+    assert messenger.to(U) == []
+    await tick(fn, 10)
+    [q] = messenger.to(U)
+    assert len(q["kb"]) == 3 and all(b.callback.startswith("pq:mama:") for row in q["kb"] for b in row)
+    messenger.clear()
+    await tick(fn, 60)
     o = messenger.to(U)[-1]
     assert o["text"].startswith("До Нового года — свои деньги") and rub(1990) in o["text"]
     assert labels(o) == [[f"Оплатить — {rub(1990)}"]] and "/pay/" in o["kb"][0][0].url
@@ -655,6 +661,7 @@ async def test_code_words_open_own_funnel(fn, messenger, word, expect):
 
 async def test_planner_quiz_does_not_disturb_course(fn, messenger, db):
     """Один человек пришёл по обеим ссылкам: тест планера идёт своим ходом, воронка курса — своим."""
+    fn.catalog.get("mama").pre_question = None   # цепочка гайда без вопроса: оффер через 30 с
     await begin(fn)
     vals = answers_for(3, 5, 1, 2)                               # 4-й ответ — «да» словом
     await answer(fn, db, vals[:3])
