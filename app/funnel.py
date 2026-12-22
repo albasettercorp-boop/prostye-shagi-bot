@@ -61,6 +61,7 @@ class Button:
     url: str | None = None
     callback: str | None = None
     copy: str | None = None      # кнопка «скопировать текст» (Telegram CopyTextButton, до 256 символов)
+    web_app: str | None = None   # https-адрес мини-приложения (открывается внутри Telegram)
 
 
 Keyboard = list[list[Button]]
@@ -888,7 +889,7 @@ class Funnel:
         if pq and pq.gift_prompt:
             # 22.12.2026: сразу промпт 1 текстом (нажала — скопировался), PDF — после вопроса
             # пояснение, промпт отдельным сообщением (только он), что делать после — 3 сообщения
-            for text, kb in self.gift_prompt_parts(pq):
+            for text, kb in self.gift_prompt_parts(pq, key, self.s.public_base_url):
                 res = await self.m.send_text(tg_id, text, kb)
                 self._send_result(tg_id, res)
                 if res != OK:
@@ -938,16 +939,31 @@ class Funnel:
     COPY_MAX = 256   # предел Telegram для CopyTextButton
 
     @classmethod
-    def gift_prompt_parts(cls, pq) -> list[tuple[str, Keyboard]]:
-        """gift_text делится по {prompt}: текст до, сам промпт (блок <pre> — нажатие копирует; короткий — ещё и
-        кнопка «Скопировать промпт»), текст после. Пустые части не шлём."""
+    def gift_prompt_parts(cls, pq, key: str = "", base_url: str = "") -> list[tuple[str, Keyboard]]:
+        """gift_text делится по {prompt}: текст до, сам промпт, текст после. Пустые части не шлём.
+        Промпт: с prompt_page и https-сервером — короткий текст + кнопка мини-страницы /p/<ключ> (большая кнопка
+        «Скопировать») и запасная «Показать промпт здесь»; иначе — блок <pre> (нажатие копирует), короткий — с
+        кнопкой «Скопировать промпт»."""
         before, _, after = pq.gift_text.partition("{prompt}")
         prompt = pq.gift_prompt.strip()
-        kb = [[Button("Скопировать промпт", copy=prompt)]] if len(prompt) <= cls.COPY_MAX else []
-        parts = [(html.escape(before.strip(), quote=False), []),
-                 (f"<pre>{html.escape(prompt, quote=False)}</pre>", kb),
+        if pq.prompt_page and base_url.startswith("https://"):
+            mid = (html.escape(pq.prompt_page.strip(), quote=False),
+                   [[Button("📋 Скопировать промпт", web_app=f"{base_url}/p/{key}")],
+                    [Button("Не открылось — показать промпт здесь", callback=f"pqp:{key}")]])
+        else:
+            kb = [[Button("Скопировать промпт", copy=prompt)]] if len(prompt) <= cls.COPY_MAX else []
+            mid = (f"<pre>{html.escape(prompt, quote=False)}</pre>", kb)
+        parts = [(html.escape(before.strip(), quote=False), []), mid,
                  (html.escape(after.strip(), quote=False), [])]
         return [p for p in parts if p[0]]
+
+    async def send_prompt_block(self, tg_id: int, key: str) -> None:
+        """Запасной путь, если мини-страница не открылась: промпт блоком <pre> прямо в чат."""
+        p = self.catalog.products.get(key)
+        pq = p.pre_question if p else None
+        if pq and pq.gift_prompt:
+            self.db.log_event(tg_id, key, "prompt_fallback", self.now())
+            await self.m.send_text(tg_id, f"<pre>{html.escape(pq.gift_prompt.strip(), quote=False)}</pre>")
 
     async def _send_deferred_lead(self, tg_id: int, product: Product) -> str:
         """PDF после вопроса (нажала или промолчала), один раз на человека."""

@@ -185,3 +185,28 @@ def test_pre_question_config_checks(tmp_path):
         (tmp_path / "p.yaml").write_text(base.replace(old, new, 1), encoding="utf-8")
         with pytest.raises(ConfigError, match=err):
             load_catalog(tmp_path / "p.yaml", tmp_path)
+
+
+async def test_prompt_page_mode_short_message_webapp_and_fallback(fn, messenger, db):
+    """prompt_page (22.12, вариант «кнопка → страничка»): вместо полотна — короткий текст, кнопка мини-страницы
+    /p/mama и запасная «показать промпт здесь»; страница отдаёт весь промпт и большую кнопку «Скопировать»."""
+    from dataclasses import replace
+    from aiohttp.test_utils import TestClient, TestServer
+    from app.web import build_app
+    p = fn.catalog.get("mama")
+    p.pre_question = replace(p.pre_question, prompt_page="Промпт — по кнопке ниже 👇", prompt_page_title="Промпт 1")
+    await fn.start(U, "anna", "Анна", "mama-a")
+    m = messenger.to(U)
+    mid = m[2]
+    assert "<pre>" not in mid["text"] and mid["text"] == "Промпт — по кнопке ниже 👇"
+    [[w], [fb]] = mid["kb"]
+    assert w.web_app == "https://pay.example.ru/p/mama" and fb.callback == "pqp:mama"
+    messenger.clear()
+    await fn.send_prompt_block(U, "mama")
+    [blk] = messenger.to(U)
+    assert blk["text"] == f"<pre>{p.pre_question.gift_prompt.strip()}</pre>" and db.has_event(U, "mama", "prompt_fallback")
+    async with TestClient(TestServer(build_app(fn))) as c:
+        r = await c.get("/p/mama")
+        body = await r.text()
+        assert r.status == 200 and "Скопировать промпт" in body and "ситуация покупателя самая узкая" in body
+        assert (await c.get("/p/plan2027")).status == 404
