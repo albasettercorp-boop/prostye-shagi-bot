@@ -69,7 +69,7 @@ async def test_gift_is_lesson_and_prompt_text(fn, messenger, db):
         assert [[b.copy for b in row] for row in pr["kb"]] == [[raw]]               # кнопка «Скопировать промпт»
     else:
         assert pr["kb"] == []
-    assert after["text"].startswith("Что делать после") and after["text"].endswith("спрошу, что получилось.")
+    assert after["text"].startswith("Нейросеть задаст 3 вопроса") and after["text"].endswith("спрошу, что получилось.")
     assert all(len(x["text"]) < 4096 for x in m[1:])
     assert db.has_event(U, "mama", "gift")
 
