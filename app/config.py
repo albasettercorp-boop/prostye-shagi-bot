@@ -718,8 +718,8 @@ def _pre_question(raw: Any, where: str) -> PreQuestion | None:
     gift_text = str(raw.get("gift_text") or "").rstrip()
     if gift_prompt and "{prompt}" not in gift_text:
         raise ConfigError(f"{where}.gift_text: с gift_prompt нужен текст с {{prompt}}")
-    if len(gift_text) + len(gift_prompt) > 3900:
-        raise ConfigError(f"{where}: gift_text + gift_prompt длиннее одного сообщения Telegram (3900 знаков)")
+    if max(len(gift_text), len(gift_prompt)) > 3900:
+        raise ConfigError(f"{where}: gift_text или gift_prompt длиннее одного сообщения Telegram (3900 знаков)")
     return PreQuestion(text=text, buttons=buttons, delay_sec=delay, timeout_sec=timeout,
                        gift_text=gift_text, gift_prompt=gift_prompt,
                        video_caption=str(raw.get("video_caption") or "").rstrip(),

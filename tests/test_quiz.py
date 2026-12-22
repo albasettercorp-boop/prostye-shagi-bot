@@ -613,9 +613,9 @@ async def test_course_by_link_has_no_quiz(fn, messenger, db):
     """Гайд (22.12.2026): подарок — промпт 1 текстом без кнопок → через 15 мин вопрос с кнопками → не нажала
     за час — PDF, фраза и оффер с одной кнопкой «Оплатить» сразу в оплату → 5 дожимов. Самотеста нет."""
     await fn.start(U, "user", "Аня", "mama")
-    [f0] = messenger.to(U)                                  # урока в тестах нет — только промпт 1 текстом
+    f0, fp, fa = messenger.to(U)                            # урока в тестах нет — пояснение, промпт, «что после»
     assert f0["type"] == "text" and f0["text"].startswith("Промпт 1 — «Вскрытие»") and f0["kb"] == []
-    assert "1 990" not in f0["text"]
+    assert fp["text"].startswith("<pre>") and not any("1 990" in x["text"] for x in (f0, fp, fa))
     messenger.clear()
     await tick(fn, 1)
     assert messenger.to(U) == []

@@ -60,6 +60,7 @@ class Button:
     text: str
     url: str | None = None
     callback: str | None = None
+    copy: str | None = None      # кнопка «скопировать текст» (Telegram CopyTextButton, до 256 символов)
 
 
 Keyboard = list[list[Button]]
@@ -886,8 +887,12 @@ class Funnel:
         pq = product.pre_question
         if pq and pq.gift_prompt:
             # 22.12.2026: сразу промпт 1 текстом (нажала — скопировался), PDF — после вопроса
-            res = await self.m.send_text(tg_id, self.gift_prompt_text(pq))
-            self._send_result(tg_id, res)
+            # пояснение, промпт отдельным сообщением (только он), что делать после — 3 сообщения
+            for text, kb in self.gift_prompt_parts(pq):
+                res = await self.m.send_text(tg_id, text, kb)
+                self._send_result(tg_id, res)
+                if res != OK:
+                    break
         else:
             res = await self._send_lead_file(tg_id, product, caption)
         if res == BLOCKED:
@@ -930,11 +935,19 @@ class Funnel:
         self.db.schedule(tg_id, key, "offer", 1, now + pq.timeout_sec, now)   # step 1 — страховочный
         return "sent"
 
-    @staticmethod
-    def gift_prompt_text(pq) -> str:
-        """Подарок-текст: gift_text, где {prompt} — промпт в блоке <pre> (в Telegram нажатие копирует его)."""
-        return html.escape(pq.gift_text, quote=False).replace(
-            "{prompt}", f"<pre>{html.escape(pq.gift_prompt, quote=False)}</pre>")
+    COPY_MAX = 256   # предел Telegram для CopyTextButton
+
+    @classmethod
+    def gift_prompt_parts(cls, pq) -> list[tuple[str, Keyboard]]:
+        """gift_text делится по {prompt}: текст до, сам промпт (блок <pre> — нажатие копирует; короткий — ещё и
+        кнопка «Скопировать промпт»), текст после. Пустые части не шлём."""
+        before, _, after = pq.gift_text.partition("{prompt}")
+        prompt = pq.gift_prompt.strip()
+        kb = [[Button("Скопировать промпт", copy=prompt)]] if len(prompt) <= cls.COPY_MAX else []
+        parts = [(html.escape(before.strip(), quote=False), []),
+                 (f"<pre>{html.escape(prompt, quote=False)}</pre>", kb),
+                 (html.escape(after.strip(), quote=False), [])]
+        return [p for p in parts if p[0]]
 
     async def _send_deferred_lead(self, tg_id: int, product: Product) -> str:
         """PDF после вопроса (нажала или промолчала), один раз на человека."""

@@ -13,7 +13,7 @@ from aiogram.exceptions import (
     TelegramRetryAfter,
     TelegramServerError,
 )
-from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
+from aiogram.types import CopyTextButton, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 
 from .config import FileSpec
 from .db import DB
@@ -31,6 +31,8 @@ def to_markup(keyboard: Keyboard | None) -> InlineKeyboardMarkup | None:
         for b in row:
             if b.url:
                 btns.append(InlineKeyboardButton(text=b.text, url=b.url))
+            elif b.copy:
+                btns.append(InlineKeyboardButton(text=b.text, copy_text=CopyTextButton(text=b.copy)))
             else:
                 btns.append(InlineKeyboardButton(text=b.text, callback_data=b.callback or "noop"))
         rows.append(btns)

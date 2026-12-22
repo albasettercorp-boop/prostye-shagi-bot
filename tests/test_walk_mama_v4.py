@@ -50,7 +50,7 @@ def is_pdf(m):
 async def gift(fn, messenger, tg=U):
     await fn.start(tg, "anna", "Анна", "mama-a")
     m = messenger.to(tg)
-    assert [x["type"] for x in m] == ["video", "text"]            # урок и промпт 1 текстом, PDF ещё нет
+    assert [x["type"] for x in m] == ["video", "text", "text", "text"]   # урок, пояснение, промпт, «что после»; PDF нет
     messenger.clear()
     return m
 
@@ -61,10 +61,16 @@ async def test_gift_is_lesson_and_prompt_text(fn, messenger, db):
     m = await gift(fn, messenger)
     show("1. Сразу — урок и промпт 1 текстом", m)
     assert m[0]["text"].startswith("Держи подарок 🎁") and "Следующим сообщением — промпт 1" in m[0]["text"]
-    t = m[1]["text"]
-    assert m[1]["kb"] == [] and t.startswith("Промпт 1 — «Вскрытие»") and t.count("<pre>") == 1
-    assert "<pre>Ты — продуктовый стратег и интервьюер." in t and t.rstrip().endswith("спрошу, что получилось.")
-    assert "{prompt}" not in t and len(t) < 4096
+    intro, pr, after = m[1], m[2], m[3]
+    assert intro["text"].startswith("Промпт 1 — «Вскрытие»") and intro["kb"] == [] and "<pre>" not in intro["text"]
+    assert pr["text"].startswith("<pre>") and pr["text"].endswith("</pre>")          # в сообщении только промпт
+    raw = pq.gift_prompt.strip()
+    if len(raw) <= 256:
+        assert [[b.copy for b in row] for row in pr["kb"]] == [[raw]]               # кнопка «Скопировать промпт»
+    else:
+        assert pr["kb"] == []
+    assert after["text"].startswith("Что делать после") and after["text"].endswith("спрошу, что получилось.")
+    assert all(len(x["text"]) < 4096 for x in m[1:])
     assert db.has_event(U, "mama", "gift")
 
 
