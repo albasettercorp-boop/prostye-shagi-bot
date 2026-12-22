@@ -866,12 +866,16 @@ class Funnel:
         key = product.key
         if gift_was_sent:
             self.db.log_event(tg_id, key, "start_repeat_offer", self.now())
+            if await self._send_deferred_lead(tg_id, product) == BLOCKED:   # обещанный PDF ещё не пришёл
+                return
             await self._send_pay_offer(tg_id, product)
             return
         caption = self.ptext(product, "magnet_caption").rstrip()
         if product.lesson and product.video:
             if product.video.exists:
-                res = await self.m.send_video(tg_id, product.video, product.video.caption)
+                pq0 = product.pre_question
+                vcap = pq0.video_caption if pq0 and pq0.gift_prompt and pq0.video_caption else product.video.caption
+                res = await self.m.send_video(tg_id, product.video, vcap)
                 self._send_result(tg_id, res)
                 if res == BLOCKED:
                     return
@@ -879,7 +883,13 @@ class Funnel:
                     caption = self.ptext(product, "lesson_caption").rstrip()   # подпись «сначала видео, под ним…»
             else:
                 log.warning("Нет файла видео-урока: %s", product.video.path)
-        res = await self._send_lead_file(tg_id, product, caption)
+        pq = product.pre_question
+        if pq and pq.gift_prompt:
+            # 22.12.2026: сразу промпт 1 текстом (нажала — скопировался), PDF — после вопроса
+            res = await self.m.send_text(tg_id, self.gift_prompt_text(pq))
+            self._send_result(tg_id, res)
+        else:
+            res = await self._send_lead_file(tg_id, product, caption)
         if res == BLOCKED:
             return
         if res == OK:
@@ -921,6 +931,22 @@ class Funnel:
         return "sent"
 
     @staticmethod
+    def gift_prompt_text(pq) -> str:
+        """Подарок-текст: gift_text, где {prompt} — промпт в блоке <pre> (в Telegram нажатие копирует его)."""
+        return html.escape(pq.gift_text, quote=False).replace(
+            "{prompt}", f"<pre>{html.escape(pq.gift_prompt, quote=False)}</pre>")
+
+    async def _send_deferred_lead(self, tg_id: int, product: Product) -> str:
+        """PDF после вопроса (нажала или промолчала), один раз на человека."""
+        pq = product.pre_question
+        if not (pq and pq.gift_prompt) or self.db.has_event(tg_id, product.key, "lead_after_question"):
+            return OK
+        res = await self._send_lead_file(tg_id, product, self.pq_text(pq, pq.lead_caption))
+        if res == OK:
+            self.db.log_event(tg_id, product.key, "lead_after_question", self.now())
+        return res
+
+    @staticmethod
     def pq_text(pq, tpl: str) -> str:
         """Текст вопроса/ответа с цифрами кейса: {podp} → «31 подписчик» (склонение по числу), {views}, {zayavki}."""
         fmt = dict(pq.case)
@@ -945,6 +971,8 @@ class Funnel:
             self.db.cancel_jobs(tg_id, key, "offer", now)
             if message_id:
                 await self.m.remove_keyboard(tg_id, message_id)
+            if await self._send_deferred_lead(tg_id, product) == BLOCKED:
+                return None
             res = await self.m.send_text(tg_id, self.pq_text(pq, pq.buttons[idx].answer))
             self._send_result(tg_id, res)
             if res == BLOCKED:
@@ -1472,12 +1500,15 @@ class Funnel:
             if product.pre_question and self._event_after(tg_id, key, "offer", "question_shown") \
                     and self.db.has_event(tg_id, key, "question_shown"):
                 return "skipped"   # оффер уже пришёл после вопроса (кнопка в PDF) — страховочный не нужен
+            if product.pre_question and job["step"] == 1:
+                self.db.log_event(tg_id, key, "question_timeout", now)
+                if await self._send_deferred_lead(tg_id, product) == BLOCKED:
+                    return "failed"
             if product.pre_question and job["step"] == 1 and product.pre_question.timeout_text:
                 res = await self.m.send_text(tg_id, self.pq_text(product.pre_question, product.pre_question.timeout_text))
                 self._send_result(tg_id, res)
                 if res != OK:
                     return "failed"
-                self.db.log_event(tg_id, key, "question_timeout", now)
             res = await self._send_pay_offer(tg_id, product)
             return "sent" if res == OK else ("skipped" if res is None else "failed")
         if job["kind"] == "upsell_reminder":
@@ -2379,12 +2410,15 @@ class Funnel:
                         per = [among(f"event='question_answer_{i}'") for i in range(len(p.pre_question.buttons))]
                         paid_q = cnt(f"SELECT COUNT(DISTINCT tg_id) FROM orders WHERE status='paid' AND product_key=?"
                                      f"{test_filter} AND tg_id IN ({shown_sql})", (key, key, since))
-                        return shown, per, among("event='offer'"), among("event LIKE 'pay_click_%'"), paid_q
+                        return (shown, per, among("event='question_timeout'"), among("event='lead_after_question'"),
+                                among("event='offer'"), among("event LIKE 'pay_click_%'"), paid_q)
                     for label, since in (("всё время", 0), ("7 дней", week)):
-                        shown, per, off_q, click_q, paid_q = q_counts(since)
+                        shown, per, silent, pdf_q, off_q, click_q, paid_q = q_counts(since)
                         btns = ", ".join(f"«{b.label}» {n}" for b, n in zip(p.pre_question.buttons, per))
+                        pdf_part = f" → PDF {pdf_q}" if p.pre_question.gift_prompt else ""
                         lines.append(f"  Вопрос перед оффером ({label}, людей): показан {shown} → нажали {sum(per)} "
-                                     f"({btns}) → оффер {off_q} → нажали «Оплатить» {click_q} → оплатили {paid_q}")
+                                     f"({btns}), промолчали {silent}{pdf_part} → оффер {off_q} → нажали «Оплатить» "
+                                     f"{click_q} → оплатили {paid_q}")
             if p.review_first_n or p.forward_buyer_messages:
                 ev_n = lambda ev: cnt("SELECT COUNT(*) FROM events WHERE product_key=? AND event=?", (key, ev))  # noqa: E731
                 invited = cnt("SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND event='review_invited'",

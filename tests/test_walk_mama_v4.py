@@ -1,6 +1,6 @@
-"""Ставка №1 Коуча (21.12.2026) на боевом products.yaml: подарок → через 10 мин вопрос с 3 кнопками →
-по нажатию ответ под кнопку и сразу оффер Ж3; не нажала за час — оффер как раньше. Дожимы, цена и ЮKassa те же.
-Тексты вопроса пока заглушки. Запуск с выводом: pytest -s tests/test_walk_mama_v4.py"""
+"""Цепочка гайда 22.12.2026 (Формула 1) на боевом products.yaml: /start → урок + промпт 1 текстом (нажала —
+скопировался) → через 15 мин вопрос с 3 кнопками → нажала: PDF с 3 промптами, ответ под кнопку, оффер Ж3;
+промолчала час: PDF, фраза, оффер. Дожимы, цена и ЮKassa — как были. С выводом: pytest -s tests/test_walk_mama_v4.py"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from app.config import ConfigError, load_catalog
+from app.config import ConfigError, PreQuestion, PreQuestionButton, load_catalog
 from app.funnel import Funnel
 from conftest import MSK, Clock
 from tests.test_walk_mama_v3 import PAY, buttons, show
@@ -43,34 +43,59 @@ def is_offer(m):
     return m["type"] == "text" and m["text"].startswith("До Нового года — свои деньги") and buttons(m) == [[PAY]]
 
 
+def is_pdf(m):
+    return m["type"] == "file" and m["file"] == "3_промпта_бесплатно.pdf"
+
+
 async def gift(fn, messenger, tg=U):
     await fn.start(tg, "anna", "Анна", "mama-a")
-    assert [x["type"] for x in messenger.to(tg)] == ["video", "file"]
+    m = messenger.to(tg)
+    assert [x["type"] for x in m] == ["video", "text"]            # урок и промпт 1 текстом, PDF ещё нет
     messenger.clear()
+    return m
 
 
-async def test_question_then_answer_then_offer(fn, messenger, db):
+async def test_gift_is_lesson_and_prompt_text(fn, messenger, db):
     pq = fn.catalog.get("mama").pre_question
-    assert pq and pq.delay_sec == 600 and pq.timeout_sec == 3600 and len(pq.buttons) == 3
+    assert pq.delay_sec == 900 and pq.timeout_sec == 3600 and len(pq.buttons) == 3 and pq.gift_prompt
+    m = await gift(fn, messenger)
+    show("1. Сразу — урок и промпт 1 текстом", m)
+    assert m[0]["text"].startswith("Держи подарок 🎁") and "Следующим сообщением — промпт 1" in m[0]["text"]
+    t = m[1]["text"]
+    assert m[1]["kb"] == [] and t.startswith("Промпт 1 — «Вскрытие»") and t.count("<pre>") == 1
+    assert "<pre>Ты — продуктовый стратег и интервьюер." in t and t.rstrip().endswith("спрошу, что получилось.")
+    assert "{prompt}" not in t and len(t) < 4096
+    assert db.has_event(U, "mama", "gift")
+
+
+async def test_answer_then_pdf_answer_offer(fn, messenger, db):
+    pq = fn.catalog.get("mama").pre_question
     await gift(fn, messenger)
-    await tick(fn, 9)
-    assert messenger.to(U) == []                                  # 9 мин — ни вопроса, ни оффера
+    await tick(fn, 14)
+    assert messenger.to(U) == []                                  # 14 мин — ни вопроса, ни оффера
     await tick(fn, 1)
     [q] = messenger.to(U)
-    show("1. Через 10 мин — вопрос", [q])
+    show("2. Через 15 мин — вопрос", [q])
     assert q["text"] == pq.text and buttons(q) == [[b.label] for b in pq.buttons]
     assert [b.callback for row in q["kb"] for b in row] == ["pq:mama:0", "pq:mama:1", "pq:mama:2"]
 
-    messenger.clear()
-    await fn.pre_answer(U, "mama", 1, q["id"])
-    m = messenger.to(U)
-    show("2. Нажала кнопку 2 — ответ и сразу оффер", m)
-    assert m[0]["text"].startswith("У моего аккаунта без лица в день выхода ролика было 31 подписчик, рекламы нет.")
-    assert "С одного ролика — почти 1 400 просмотров, и больше 20 человек сами написали «ГАЙД»." in m[0]["text"]
-    assert "{" not in m[0]["text"] and m[0]["text"].endswith("Вот что внутри 👇")
-    assert is_offer(m[-1]) and q["kb"] == []                     # у вопроса кнопки убраны
-    assert db.has_event(U, "mama", "question_answer_1")
+    for idx in range(3):                                          # каждая кнопка — у своего человека
+        tg = 1000 + idx
+        await gift(fn, messenger, tg)
+        await tick(fn, 15)
+        [qq] = messenger.to(tg)
+        messenger.clear()
+        await fn.pre_answer(tg, "mama", idx, qq["id"])
+        m = messenger.to(tg)
+        show(f"3.{idx + 1}. Нажала «{pq.buttons[idx].label}» — PDF, ответ, оффер", m)
+        assert is_pdf(m[0]) and m[0]["caption"].startswith("Здесь все 3 промпта подарка")
+        assert m[1]["text"] == pq.buttons[idx].answer and m[1]["text"].endswith("Вот что внутри 👇")
+        assert is_offer(m[-1]) and qq["kb"] == []                 # у вопроса кнопки убраны
+        assert db.has_event(tg, "mama", f"question_answer_{idx}")
+        messenger.clear()
 
+    await fn.pre_answer(U, "mama", 1, q["id"])
+    assert is_offer(messenger.to(U)[-1])
     messenger.clear()
     await fn.pre_answer(U, "mama", 0, q["id"])                    # второе нажатие — ничего
     await tick(fn, 61)                                            # страховочный оффер отменён
@@ -80,69 +105,77 @@ async def test_question_then_answer_then_offer(fn, messenger, db):
     assert buttons(d) == [[PAY], ["Не напоминать"]]
 
 
-async def test_no_answer_offer_after_hour(fn, messenger):
+async def test_silent_hour_pdf_phrase_offer(fn, messenger, db):
+    pq = fn.catalog.get("mama").pre_question
     await gift(fn, messenger)
-    await tick(fn, 10)
+    await tick(fn, 15)
     assert len(messenger.to(U)) == 1                              # вопрос
     messenger.clear()
     await tick(fn, 59)
     assert messenger.to(U) == []
     await tick(fn, 1)
     m = messenger.to(U)
-    show("Не нажала за час — страховка и оффер", m)
-    assert m[0]["text"].startswith("Промпт 1 уже попробовала?") and is_offer(m[-1])
+    show("4. Промолчала час — PDF, фраза, оффер", m)
+    assert is_pdf(m[0]) and m[1]["text"] == pq.timeout_text and is_offer(m[-1])
+    assert db.has_event(U, "mama", "question_timeout")
     messenger.clear()
-    await fn.pre_answer(U, "mama", 0)                             # нажала потом — ответ и оффер ещё раз
-    assert is_offer(messenger.to(U)[-1])
+    await fn.pre_answer(U, "mama", 0)                             # нажала потом — ответ и оффер, PDF второй раз нет
+    m = messenger.to(U)
+    assert not any(is_pdf(x) for x in m) and is_offer(m[-1])
 
 
-async def test_pdf_button_before_question_skips_it(fn, messenger):
+async def test_repeat_start_before_question_gets_pdf_and_offer(fn, messenger):
     await gift(fn, messenger)
     await tick(fn, 3)
-    await fn.start(U, "anna", "Анна", "mama-pdf")                 # кнопка в конце PDF
-    assert is_offer(messenger.to(U)[-1])
+    await fn.start(U, "anna", "Анна", "mama-a")                   # вернулась по ссылке ещё раз
+    m = messenger.to(U)
+    assert is_pdf(m[0]) and is_offer(m[-1])                       # обещанный PDF не теряется
     messenger.clear()
-    await tick(fn, 10)
+    await tick(fn, 15)
     await tick(fn, 70)
     assert messenger.to(U) == []                                  # оффер уже был — вопрос не шлём
 
 
 async def test_pdf_button_after_question_no_second_offer(fn, messenger):
     await gift(fn, messenger)
-    await tick(fn, 10)
+    await tick(fn, 15)
+    await fn.pre_answer(U, "mama", 0)
     messenger.clear()
-    await fn.start(U, "anna", "Анна", "mama-pdf")
-    assert is_offer(messenger.to(U)[-1])
+    await fn.start(U, "anna", "Анна", "mama-pdf")                 # кнопка в конце PDF
+    m = messenger.to(U)
+    assert is_offer(m[-1]) and not any(is_pdf(x) for x in m)
     messenger.clear()
     await tick(fn, 61)
-    assert messenger.to(U) == []                                  # страховочный оффер не нужен
+    assert messenger.to(U) == []
 
 
 async def test_stats_question_line_and_test_accounts_excluded(fn, messenger):
     await gift(fn, messenger)
     await gift(fn, messenger, TEST_TG)
-    await tick(fn, 10)
+    await gift(fn, messenger, 555)
+    await tick(fn, 15)
     await fn.pre_answer(U, "mama", 2)
     await fn.pre_answer(TEST_TG, "mama", 2)
+    await tick(fn, 60)                                            # 555 промолчал
     s = fn.stats_text()
     print("\n" + s)
     labels = [b.label for b in fn.catalog.get("mama").pre_question.buttons]
-    assert ("Шаги (людей, всё время / 7 дней): подарок 1 / 1 → оффер 1 / 1 → нажали «Оплатить» 0 / 0 "
+    assert ("Шаги (людей, всё время / 7 дней): подарок 2 / 2 → оффер 2 / 2 → нажали «Оплатить» 0 / 0 "
             "→ оплатили 0 / 0") in s
-    assert (f"Вопрос перед оффером (всё время, людей): показан 1 → нажали 1 («{labels[0]}» 0, «{labels[1]}» 0, "
-            f"«{labels[2]}» 1) → оффер 1 → нажали «Оплатить» 0 → оплатили 0") in s
+    assert (f"Вопрос перед оффером (всё время, людей): показан 2 → нажали 1 («{labels[0]}» 0, «{labels[1]}» 0, "
+            f"«{labels[2]}» 1), промолчали 1 → PDF 2 → оффер 2 → нажали «Оплатить» 0 → оплатили 0") in s
+
+
+def test_podp_declension():
+    for n, word in ((31, "31 подписчик"), (22, "22 подписчика"), (11, "11 подписчиков"), (105, "105 подписчиков")):
+        pq = PreQuestion(text="x", buttons=[PreQuestionButton("a", "b")], case={"podp": str(n)})
+        assert Funnel.pq_text(pq, "было {podp}.") == f"было {word}."
 
 
 def test_pre_question_config_checks(tmp_path):
     base = (ROOT / "products.yaml").read_text(encoding="utf-8")
-    bad = base.replace("      timeout_sec: 3600\n", "      timeout_sec: 10\n", 1)
-    (tmp_path / "p.yaml").write_text(bad, encoding="utf-8")
-    with pytest.raises(ConfigError, match="timeout_sec"):
-        load_catalog(tmp_path / "p.yaml", tmp_path)
-
-
-def test_podp_declension():
-    from app.config import PreQuestion, PreQuestionButton
-    for n, word in ((31, "31 подписчик"), (22, "22 подписчика"), (11, "11 подписчиков"), (105, "105 подписчиков")):
-        pq = PreQuestion(text="x", buttons=[PreQuestionButton("a", "b")], case={"podp": str(n)})
-        assert Funnel.pq_text(pq, "было {podp}.") == f"было {word}."
+    for old, new, err in (("      timeout_sec: 3600\n", "      timeout_sec: 10\n", "timeout_sec"),
+                          ("        {prompt}\n", "        без промпта\n", "prompt")):
+        (tmp_path / "p.yaml").write_text(base.replace(old, new, 1), encoding="utf-8")
+        with pytest.raises(ConfigError, match=err):
+            load_catalog(tmp_path / "p.yaml", tmp_path)

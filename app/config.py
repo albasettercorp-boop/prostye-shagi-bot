@@ -521,6 +521,12 @@ class PreQuestion:
     delay_sec: int = 600
     timeout_sec: int = 3600
     timeout_text: str = ""          # не нажала за timeout_sec — это сообщение, затем оффер
+    # Отложенный PDF (22.12.2026): gift_prompt задан — в подарке вместо PDF текст gift_text с промптом
+    # {prompt} в блоке «нажми — скопируется»; PDF lead_magnet (подпись lead_caption) — после нажатия или таймаута.
+    gift_text: str = ""
+    gift_prompt: str = ""
+    video_caption: str = ""         # подпись урока в этой цепочке (у PDF подписи урока больше нет)
+    lead_caption: str = ""
     case: dict[str, str] = field(default_factory=dict)   # цифры кейса для {podp} {views} {zayavki} (даёт Коуч)
 
 
@@ -708,7 +714,16 @@ def _pre_question(raw: Any, where: str) -> PreQuestion | None:
         raise ConfigError(f"{where}.case: словарь цифр кейса (podp, views, zayavki)")
     if "podp" in case and not str(case["podp"]).strip().isdigit():
         raise ConfigError(f"{where}.case.podp: целое число подписчиков")
+    gift_prompt = str(raw.get("gift_prompt") or "").strip()
+    gift_text = str(raw.get("gift_text") or "").rstrip()
+    if gift_prompt and "{prompt}" not in gift_text:
+        raise ConfigError(f"{where}.gift_text: с gift_prompt нужен текст с {{prompt}}")
+    if len(gift_text) + len(gift_prompt) > 3900:
+        raise ConfigError(f"{where}: gift_text + gift_prompt длиннее одного сообщения Telegram (3900 знаков)")
     return PreQuestion(text=text, buttons=buttons, delay_sec=delay, timeout_sec=timeout,
+                       gift_text=gift_text, gift_prompt=gift_prompt,
+                       video_caption=str(raw.get("video_caption") or "").rstrip(),
+                       lead_caption=str(raw.get("lead_caption") or "").rstrip(),
                        timeout_text=str(raw.get("timeout_text") or "").rstrip(),
                        case={str(k): str(v) for k, v in case.items()})
 
