@@ -94,7 +94,7 @@ async def test_answer_then_pdf_answer_offer(fn, messenger, db):
         await fn.pre_answer(tg, "mama", idx, qq["id"])
         m = messenger.to(tg)
         show(f"3.{idx + 1}. Нажала «{pq.buttons[idx].label}» — PDF, ответ, оффер", m)
-        assert is_pdf(m[0]) and m[0]["caption"].startswith("Здесь все 3 промпта подарка")
+        assert is_pdf(m[0]) and m[0]["caption"].startswith("Здесь 3 промпта подарка. Первый — полное «Вскрытие»")
         assert m[1]["text"] == pq.buttons[idx].answer and m[1]["text"].endswith("👇")
         assert is_offer(m[-1]) and qq["kb"] == []                 # у вопроса кнопки убраны
         assert db.has_event(tg, "mama", f"question_answer_{idx}")
