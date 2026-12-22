@@ -614,7 +614,7 @@ async def test_course_by_link_has_no_quiz(fn, messenger, db):
     за час — PDF, фраза и оффер с одной кнопкой «Оплатить» сразу в оплату → 5 дожимов. Самотеста нет."""
     await fn.start(U, "user", "Аня", "mama")
     f0, fp, fa = messenger.to(U)                            # урока в тестах нет — пояснение, промпт, «что после»
-    assert f0["type"] == "text" and f0["text"].startswith("Промпт 1 — «Вскрытие»") and f0["kb"] == []
+    assert f0["type"] == "text" and f0["text"].startswith("Нажми на текст ниже") and f0["kb"] == []
     assert fp["text"].startswith("<pre>") and not any("1 990" in x["text"] for x in (f0, fp, fa))
     messenger.clear()
     await tick(fn, 1)
@@ -650,7 +650,7 @@ async def test_inactive_slogi_coming_soon(fn, messenger, db):
 @pytest.mark.parametrize("word,expect", [
     ("АНТИСЛИВ", ("«Думаете, мы будем этим пользоваться?»", "qs:plan2027")), ("антислив", ("«Думаете, мы будем этим пользоваться?»", "qs:plan2027")),
     ("Анти-слив!", ("«Думаете, мы будем этим пользоваться?»", "qs:plan2027")),
-    ("СТАРТ", ("Промпт 1 — «Вскрытие»", None)), ("старт", ("Промпт 1 — «Вскрытие»", None)),
+    ("СТАРТ", ("Нажми на текст ниже", None)), ("старт", ("Нажми на текст ниже", None)),
 ])
 async def test_code_words_open_own_funnel(fn, messenger, word, expect):
     await fn.handle_text(U, "user", "Аня", word)

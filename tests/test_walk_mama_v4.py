@@ -62,7 +62,7 @@ async def test_gift_is_lesson_and_prompt_text(fn, messenger, db):
     show("1. Сразу — урок и промпт 1 текстом", m)
     assert m[0]["text"].startswith("Держи подарок 🎁") and "Следующим сообщением — промпт 1" in m[0]["text"]
     intro, pr, after = m[1], m[2], m[3]
-    assert intro["text"].startswith("Промпт 1 — «Вскрытие»") and intro["kb"] == [] and "<pre>" not in intro["text"]
+    assert intro["text"].startswith("Нажми на текст ниже") and intro["kb"] == [] and "<pre>" not in intro["text"]
     assert pr["text"].startswith("<pre>") and pr["text"].endswith("</pre>")          # в сообщении только промпт
     raw = pq.gift_prompt.strip()
     if len(raw) <= 256:
@@ -95,7 +95,7 @@ async def test_answer_then_pdf_answer_offer(fn, messenger, db):
         m = messenger.to(tg)
         show(f"3.{idx + 1}. Нажала «{pq.buttons[idx].label}» — PDF, ответ, оффер", m)
         assert is_pdf(m[0]) and m[0]["caption"].startswith("Здесь все 3 промпта подарка")
-        assert m[1]["text"] == pq.buttons[idx].answer and m[1]["text"].endswith("Вот что внутри 👇")
+        assert m[1]["text"] == pq.buttons[idx].answer and m[1]["text"].endswith("👇")
         assert is_offer(m[-1]) and qq["kb"] == []                 # у вопроса кнопки убраны
         assert db.has_event(tg, "mama", f"question_answer_{idx}")
         messenger.clear()
