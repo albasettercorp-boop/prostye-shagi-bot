@@ -946,7 +946,11 @@ class Funnel:
         кнопкой «Скопировать промпт»."""
         before, _, after = pq.gift_text.partition("{prompt}")
         prompt = pq.gift_prompt.strip()
-        if pq.prompt_page and base_url.startswith("https://"):
+        if pq.prompt_fold:
+            mid = (f"<blockquote expandable>{html.escape(prompt, quote=False)}</blockquote>",
+                   [[Button(pq.prompt_fold, copy=prompt) if len(prompt) <= cls.COPY_MAX
+                     else Button(pq.prompt_fold, callback=f"pqp:{key}")]])   # короткий — копирует сразу, без счёта
+        elif pq.prompt_page and base_url.startswith("https://"):
             mid = (html.escape(pq.prompt_page.strip(), quote=False),
                    [[Button("📋 Скопировать промпт", web_app=f"{base_url}/p/{key}")],
                     [Button("Не открылось — показать промпт здесь", callback=f"pqp:{key}")]])
@@ -957,13 +961,17 @@ class Funnel:
                  (html.escape(after.strip(), quote=False), [])]
         return [p for p in parts if p[0]]
 
-    async def send_prompt_block(self, tg_id: int, key: str) -> None:
-        """Запасной путь, если мини-страница не открылась: промпт блоком <pre> прямо в чат."""
+    async def send_prompt_block(self, tg_id: int, key: str) -> str | None:
+        """Кнопка «Скопировать промпт» (pqp:<ключ>): засчитываем нажатие (prompt_copy) и шлём промпт блоком <pre> —
+        касание по нему копирует весь текст. Возвращает текст всплывашки."""
         p = self.catalog.products.get(key)
         pq = p.pre_question if p else None
-        if pq and pq.gift_prompt:
-            self.db.log_event(tg_id, key, "prompt_fallback", self.now())
-            await self.m.send_text(tg_id, f"<pre>{html.escape(pq.gift_prompt.strip(), quote=False)}</pre>")
+        if not (pq and pq.gift_prompt):
+            return None
+        self.db.log_event(tg_id, key, "prompt_copy", self.now())
+        res = await self.m.send_text(tg_id, f"<pre>{html.escape(pq.gift_prompt.strip(), quote=False)}</pre>")
+        self._send_result(tg_id, res)
+        return pq.prompt_copy_toast or None
 
     async def _send_deferred_lead(self, tg_id: int, product: Product) -> str:
         """PDF после вопроса (нажала или промолчала), один раз на человека."""
@@ -2448,6 +2456,15 @@ class Funnel:
                         lines.append(f"  Вопрос перед оффером ({label}, людей): показан {shown} → нажали {sum(per)} "
                                      f"({btns}), промолчали {silent}{pdf_part} → оффер {off_q} → нажали «Оплатить» "
                                      f"{click_q} → оплатили {paid_q}")
+                    if p.pre_question.prompt_fold or p.pre_question.prompt_page:
+                        g_sql = f"SELECT tg_id FROM events WHERE product_key=? AND event='gift' AND created_at>=?{excl}"
+                        parts_ = []
+                        for label, since in (("всё время", 0), ("7 дней", week)):
+                            got = cnt(f"SELECT COUNT(DISTINCT tg_id) FROM ({g_sql})", (key, since))
+                            cp = cnt("SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND "
+                                     f"event='prompt_copy' AND tg_id IN ({g_sql})", (key, key, since))
+                            parts_.append(f"{label}: получили {got} → нажали «Скопировать промпт» {cp}")
+                        lines.append("  Промпт 1 (людей): " + "; ".join(parts_))
             if p.review_first_n or p.forward_buyer_messages:
                 ev_n = lambda ev: cnt("SELECT COUNT(*) FROM events WHERE product_key=? AND event=?", (key, ev))  # noqa: E731
                 invited = cnt("SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND event='review_invited'",

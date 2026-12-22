@@ -204,9 +204,38 @@ async def test_prompt_page_mode_short_message_webapp_and_fallback(fn, messenger,
     messenger.clear()
     await fn.send_prompt_block(U, "mama")
     [blk] = messenger.to(U)
-    assert blk["text"] == f"<pre>{p.pre_question.gift_prompt.strip()}</pre>" and db.has_event(U, "mama", "prompt_fallback")
+    assert blk["text"] == f"<pre>{p.pre_question.gift_prompt.strip()}</pre>" and db.has_event(U, "mama", "prompt_copy")
     async with TestClient(TestServer(build_app(fn))) as c:
         r = await c.get("/p/mama")
         body = await r.text()
         assert r.status == 200 and "Скопировать промпт" in body and "ситуация покупателя самая узкая" in body
         assert (await c.get("/p/plan2027")).status == 404
+
+
+async def test_prompt_fold_mode_counts_copy_presses(fn, messenger, db):
+    """prompt_fold (Владимир 22.12): промпт свёрнутой цитатой + кнопка; нажатие засчитывается и бот шлёт блок для
+    копии; в /stats — «нажали «Скопировать промпт»»."""
+    from dataclasses import replace
+    p = fn.catalog.get("mama")
+    p.pre_question = replace(p.pre_question, prompt_fold="📋 Скопировать промпт", prompt_copy_toast="Коснись текста")
+    await fn.start(U, "anna", "Анна", "mama-a")
+    await fn.start(555, "b", "Б", "mama-a")
+    mid = messenger.to(U)[2]
+    assert mid["text"].startswith("<blockquote expandable>Ты — продуктовый стратег") and mid["text"].endswith("</blockquote>")
+    [[b]] = mid["kb"]
+    assert b.text == "📋 Скопировать промпт" and b.callback == "pqp:mama"
+    messenger.clear()
+    assert await fn.send_prompt_block(U, "mama") == "Коснись текста"
+    [blk] = messenger.to(U)
+    assert blk["text"].startswith("<pre>Ты — продуктовый стратег") and blk["kb"] == []
+    s = fn.stats_text()
+    assert "Промпт 1 (людей): всё время: получили 2 → нажали «Скопировать промпт» 1" in s
+
+
+async def test_prompt_fold_short_prompt_copies_directly(fn, messenger):
+    from dataclasses import replace
+    p = fn.catalog.get("mama")
+    p.pre_question = replace(p.pre_question, prompt_fold="📋 Скопировать промпт", gift_prompt="Ты — стратег. " * 10)
+    await fn.start(U, "anna", "Анна", "mama-a")
+    [[b]] = messenger.to(U)[2]["kb"]
+    assert b.copy == p.pre_question.gift_prompt.strip() and b.callback is None
