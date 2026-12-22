@@ -220,11 +220,6 @@ def build_router(funnel: Funnel) -> Router:
         finally:
             await cb.answer(toast)
 
-    @r.callback_query(F.data.startswith("pqp:"))
-    async def on_prompt_fallback(cb: CallbackQuery) -> None:
-        await cb.answer()
-        await funnel.send_prompt_block(cb.from_user.id, cb.data.split(":", 1)[1])
-
     @r.callback_query(F.data.startswith("stop:"))
     async def on_stop(cb: CallbackQuery) -> None:
         await cb.answer()

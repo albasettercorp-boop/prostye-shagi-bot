@@ -100,47 +100,6 @@ async def pay_redirect(request: web.Request) -> web.Response:
     return page(funnel, title, text, status=200 if decision.page != "invalid" else 404)
 
 
-PROMPT_PAGE = """<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
-<style>
-body{{margin:0;font:16px/1.45 -apple-system,"Segoe UI",Roboto,sans-serif;background:#f6f1e7;color:#222}}
-.w{{max-width:640px;margin:0 auto;padding:16px 16px 120px}}
-h1{{font-size:19px;margin:4px 0 12px}}
-.p{{background:#fff;border:1px dashed #c9b89a;border-radius:12px;padding:14px;white-space:pre-wrap;font-size:14px;
-user-select:text;-webkit-user-select:text}}
-.bar{{position:fixed;left:0;right:0;bottom:0;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:#f6f1e7}}
-button{{display:block;width:100%;max-width:640px;margin:0 auto;border:0;border-radius:14px;padding:16px;
-font:600 18px -apple-system,"Segoe UI",Roboto,sans-serif;background:#e2553f;color:#fff}}
-button.ok{{background:#3a9d5d}}
-.h{{color:#7a6a55;font-size:14px;margin:10px 0}}
-</style></head><body><div class="w"><h1>{title}</h1>
-<div class="h">Нажми большую кнопку внизу — промпт скопируется целиком. Потом открой ChatGPT, DeepSeek или Qwen, новый чат, вставь и отправь.</div>
-<div class="p" id="t">{text}</div></div>
-<div class="bar"><button id="b">📋 Скопировать промпт</button></div>
-<script>
-var b=document.getElementById("b"),t=document.getElementById("t");
-function done(ok){{b.textContent=ok?"✅ Скопировано — вставь в чат нейросети":"Не вышло — выдели текст пальцем и скопируй";
-b.className=ok?"ok":"";}}
-function legacy(){{var a=document.createElement("textarea");a.value=t.innerText;a.setAttribute("readonly","");
-a.style.position="fixed";a.style.opacity="0";document.body.appendChild(a);a.select();a.setSelectionRange(0,a.value.length);
-var ok=false;try{{ok=document.execCommand("copy")}}catch(e){{}}document.body.removeChild(a);return ok;}}
-b.onclick=function(){{if(navigator.clipboard&&window.isSecureContext){{navigator.clipboard.writeText(t.innerText)
-.then(function(){{done(true)}},function(){{done(legacy())}});}}else{{done(legacy())}}}};
-</script></body></html>"""
-
-
-async def prompt_page(request: web.Request) -> web.Response:
-    """/p/<ключ продукта> — промпт подарка с большой кнопкой «Скопировать» (открывается из бота как мини-приложение)."""
-    funnel = request.app[FUNNEL_KEY]
-    p = funnel.catalog.products.get(request.match_info["key"])
-    pq = p.pre_question if p else None
-    if not (pq and pq.gift_prompt):
-        raise web.HTTPNotFound()
-    body = PROMPT_PAGE.format(title=html.escape(pq.prompt_page_title or "Промпт 1"),
-                              text=html.escape(pq.gift_prompt.strip()))
-    return web.Response(text=body, content_type="text/html", headers={"Cache-Control": "no-store"})
-
-
 async def yk_notify(request: web.Request) -> web.Response:
     funnel = request.app[FUNNEL_KEY]
     peer = request.headers.get("X-Forwarded-For", request.remote)
@@ -186,7 +145,6 @@ def build_app(funnel: Funnel, public_dir: Path | None = None) -> web.Application
     app.router.add_get("/yookassa/return", yk_return)
     app.router.add_get("/pay/{token}", pay_redirect)
     app.router.add_get("/health", health)
-    app.router.add_get("/p/{key}", prompt_page)
 
     # Папка public/ — для страницы-витрины, оферты и политики (их готовит агент Robokassa).
     if public_dir and public_dir.is_dir():
