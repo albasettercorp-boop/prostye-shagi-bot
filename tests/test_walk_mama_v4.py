@@ -60,7 +60,7 @@ async def test_gift_is_lesson_and_prompt_text(fn, messenger, db):
     assert pq.delay_sec == 900 and pq.timeout_sec == 3600 and len(pq.buttons) == 3 and pq.gift_prompt
     m = await gift(fn, messenger)
     show("1. Сразу — урок и промпт 1 текстом", m)
-    assert m[0]["text"].startswith("Держи подарок 🎁") and "Следующим сообщением — промпт 1" in m[0]["text"]
+    assert m[0]["text"].startswith("Держи подарок 🎁") and "Следующим сообщением — короткий промпт" in m[0]["text"]
     intro, pr, after = m[1], m[2], m[3]
     assert intro["text"].startswith("Нажми на текст ниже") and intro["kb"] == [] and "<pre>" not in intro["text"]
     assert pr["text"].startswith("<pre>") and pr["text"].endswith("</pre>")          # в сообщении только промпт
