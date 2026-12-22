@@ -528,8 +528,6 @@ class PreQuestion:
     video_caption: str = ""         # подпись урока в этой цепочке (у PDF подписи урока больше нет)
     prompt_page: str = ""           # непусто → вместо полотна промпта короткий текст с кнопкой мини-страницы /p/<ключ>
     prompt_page_title: str = ""     # заголовок страницы /p/<ключ>
-    prompt_fold: str = ""           # непусто → промпт свёрнутой цитатой + кнопка с этим текстом (бот шлёт блок для копии)
-    prompt_copy_toast: str = ""     # всплывашка после нажатия этой кнопки
     lead_caption: str = ""
     case: dict[str, str] = field(default_factory=dict)   # цифры кейса для {podp} {views} {zayavki} (даёт Коуч)
 
@@ -729,8 +727,6 @@ def _pre_question(raw: Any, where: str) -> PreQuestion | None:
                        video_caption=str(raw.get("video_caption") or "").rstrip(),
                        prompt_page=str(raw.get("prompt_page") or "").rstrip(),
                        prompt_page_title=str(raw.get("prompt_page_title") or "").strip(),
-                       prompt_fold=str(raw.get("prompt_fold") or "").strip(),
-                       prompt_copy_toast=str(raw.get("prompt_copy_toast") or "").strip()[:200],
                        lead_caption=str(raw.get("lead_caption") or "").rstrip(),
                        timeout_text=str(raw.get("timeout_text") or "").rstrip(),
                        case={str(k): str(v) for k, v in case.items()})
