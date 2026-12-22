@@ -62,14 +62,14 @@ async def test_gift_is_lesson_and_prompt_text(fn, messenger, db):
     show("1. Сразу — урок и промпт 1 текстом", m)
     assert m[0]["text"].startswith("Держи подарок 🎁") and "Следующим сообщением — короткий промпт" in m[0]["text"]
     intro, pr, after = m[1], m[2], m[3]
-    assert intro["text"].startswith("Нажми на текст ниже") and intro["kb"] == [] and "<pre>" not in intro["text"]
+    assert intro["text"].startswith("👇 Нажми на промпт ниже") and intro["kb"] == [] and "<pre>" not in intro["text"]
     assert pr["text"].startswith("<pre>") and pr["text"].endswith("</pre>")          # в сообщении только промпт
     raw = pq.gift_prompt.strip()
     if len(raw) <= 256:
         assert [[b.copy for b in row] for row in pr["kb"]] == [[raw]]               # кнопка «Скопировать промпт»
     else:
         assert pr["kb"] == []
-    assert after["text"].startswith("Нейросеть задаст 3 вопроса") and after["text"].endswith("спрошу, что получилось.")
+    assert after["text"].startswith("🤖 Нейросеть задаст 3 вопроса") and after["text"].endswith("спрошу, что получилось.")
     assert all(len(x["text"]) < 4096 for x in m[1:])
     assert db.has_event(U, "mama", "gift")
 
