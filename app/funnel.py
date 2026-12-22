@@ -60,6 +60,7 @@ class Button:
     text: str
     url: str | None = None
     callback: str | None = None
+    copy: str | None = None      # кнопка «скопировать текст» (Telegram CopyTextButton, до 256 символов)
 
 
 Keyboard = list[list[Button]]
@@ -159,6 +160,11 @@ def ny_evenings(today: date) -> str:
     word = "вечер" if n % 10 == 1 and n % 100 != 11 else (
         "вечера" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "вечеров")
     return f"{n} {word}"
+
+
+def plural_ru(n: int, one: str, few: str, many: str) -> str:
+    return one if n % 10 == 1 and n % 100 != 11 else (
+        few if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else many)
 
 
 def drop_ny_lines(text: str) -> str:
@@ -861,12 +867,16 @@ class Funnel:
         key = product.key
         if gift_was_sent:
             self.db.log_event(tg_id, key, "start_repeat_offer", self.now())
+            if await self._send_deferred_lead(tg_id, product) == BLOCKED:   # обещанный PDF ещё не пришёл
+                return
             await self._send_pay_offer(tg_id, product)
             return
         caption = self.ptext(product, "magnet_caption").rstrip()
         if product.lesson and product.video:
             if product.video.exists:
-                res = await self.m.send_video(tg_id, product.video, product.video.caption)
+                pq0 = product.pre_question
+                vcap = pq0.video_caption if pq0 and pq0.gift_prompt and pq0.video_caption else product.video.caption
+                res = await self.m.send_video(tg_id, product.video, vcap)
                 self._send_result(tg_id, res)
                 if res == BLOCKED:
                     return
@@ -874,7 +884,17 @@ class Funnel:
                     caption = self.ptext(product, "lesson_caption").rstrip()   # подпись «сначала видео, под ним…»
             else:
                 log.warning("Нет файла видео-урока: %s", product.video.path)
-        res = await self._send_lead_file(tg_id, product, caption)
+        pq = product.pre_question
+        if pq and pq.gift_prompt:
+            # 22.12.2026: сразу промпт 1 текстом (нажала — скопировался), PDF — после вопроса
+            # пояснение, промпт отдельным сообщением (только он), что делать после — 3 сообщения
+            for text, kb in self.gift_prompt_parts(pq):
+                res = await self.m.send_text(tg_id, text, kb)
+                self._send_result(tg_id, res)
+                if res != OK:
+                    break
+        else:
+            res = await self._send_lead_file(tg_id, product, caption)
         if res == BLOCKED:
             return
         if res == OK:
@@ -884,10 +904,94 @@ class Funnel:
         if await self._send_bonus(tg_id, product, self.ptext(product, "bonus_caption").rstrip()) == BLOCKED:
             return
         self.schedule_followups(tg_id, product, now)
-        if product.offer_delay_sec:
+        if product.pre_question:
+            # ставка №1 (21.12.2026): сначала вопрос с кнопками, оффер — по нажатию или через timeout_sec
+            self.db.schedule(tg_id, key, "question", 0, now + product.pre_question.delay_sec, now)
+        elif product.offer_delay_sec:
             self.db.schedule(tg_id, key, "offer", 0, now + product.offer_delay_sec, now)
         else:
             await self._send_pay_offer(tg_id, product)
+
+    def _event_after(self, tg_id: int, key: str, event: str, after: str) -> bool:
+        """Было ли событие event после последнего события after (по этому продукту)."""
+        r = self.db.one("SELECT MAX(created_at) m FROM events WHERE tg_id=? AND product_key=? AND event=?",
+                        (tg_id, key, after))
+        since = r["m"] if r and r["m"] is not None else 0
+        return self.db.one("SELECT 1 FROM events WHERE tg_id=? AND product_key=? AND event=? AND created_at>=? "
+                           "LIMIT 1", (tg_id, key, event, since)) is not None
+
+    async def _send_pre_question(self, tg_id: int, product: Product, now: float) -> str:
+        """Job kind=question: вопрос с кнопками pq:<ключ>:<n>. Оффер уже пришёл (вернулась по кнопке в PDF) —
+        вопрос не шлём. Отправили — страховочный оффер через timeout_sec, если кнопку не нажмут."""
+        pq, key = product.pre_question, product.key
+        if not pq or not product.is_on_sale(self.today()) or self._event_after(tg_id, key, "offer", "gift"):
+            return "skipped"
+        kb = [[Button(b.label, callback=f"pq:{key}:{i}")] for i, b in enumerate(pq.buttons)]
+        res = await self.m.send_text(tg_id, self.pq_text(pq, pq.text), kb)
+        self._send_result(tg_id, res)
+        if res != OK:
+            return "failed"
+        self.db.log_event(tg_id, key, "question_shown", now)
+        self.db.schedule(tg_id, key, "offer", 1, now + pq.timeout_sec, now)   # step 1 — страховочный
+        return "sent"
+
+    COPY_MAX = 256   # предел Telegram для CopyTextButton
+
+    @classmethod
+    def gift_prompt_parts(cls, pq) -> list[tuple[str, Keyboard]]:
+        """gift_text делится по {prompt}: текст до, сам промпт (блок <pre> — нажатие копирует; короткий — ещё и
+        кнопка «Скопировать промпт»), текст после. Пустые части не шлём."""
+        before, _, after = pq.gift_text.partition("{prompt}")
+        prompt = pq.gift_prompt.strip()
+        kb = [[Button("Скопировать промпт", copy=prompt)]] if len(prompt) <= cls.COPY_MAX else []
+        parts = [(html.escape(before.strip(), quote=False), []),
+                 (f"<pre>{html.escape(prompt, quote=False)}</pre>", kb),
+                 (html.escape(after.strip(), quote=False), [])]
+        return [p for p in parts if p[0]]
+
+    async def _send_deferred_lead(self, tg_id: int, product: Product) -> str:
+        """PDF после вопроса (нажала или промолчала), один раз на человека."""
+        pq = product.pre_question
+        if not (pq and pq.gift_prompt) or self.db.has_event(tg_id, product.key, "lead_after_question"):
+            return OK
+        res = await self._send_lead_file(tg_id, product, self.pq_text(pq, pq.lead_caption))
+        if res == OK:
+            self.db.log_event(tg_id, product.key, "lead_after_question", self.now())
+        return res
+
+    @staticmethod
+    def pq_text(pq, tpl: str) -> str:
+        """Текст вопроса/ответа с цифрами кейса: {podp} → «31 подписчик» (склонение по числу), {views}, {zayavki}."""
+        fmt = dict(pq.case)
+        if fmt.get("podp", "").isdigit():
+            n = int(fmt["podp"])
+            fmt["podp"] = f"{n} {plural_ru(n, 'подписчик', 'подписчика', 'подписчиков')}"
+        return Funnel._fmt(tpl, fmt)
+
+    async def pre_answer(self, tg_id: int, key: str, idx: int, message_id: int | None = None) -> str | None:
+        """Нажата кнопка вопроса перед оффером: ответ под кнопку → сразу оффер; страховочный оффер отменяем.
+        Повторное нажатие (или другая кнопка того же вопроса) ничего не шлёт."""
+        product = self.catalog.get(key)
+        pq = product.pre_question if product else None
+        if not pq or not 0 <= idx < len(pq.buttons):
+            return None
+        async with self._quiz_lock(tg_id, key):
+            if self.db.has_event(tg_id, key, "question_answer"):
+                return None
+            now = self.now()
+            self.db.log_event(tg_id, key, "question_answer", now)
+            self.db.log_event(tg_id, key, f"question_answer_{idx}", now)
+            self.db.cancel_jobs(tg_id, key, "offer", now)
+            if message_id:
+                await self.m.remove_keyboard(tg_id, message_id)
+            if await self._send_deferred_lead(tg_id, product) == BLOCKED:
+                return None
+            res = await self.m.send_text(tg_id, self.pq_text(pq, pq.buttons[idx].answer))
+            self._send_result(tg_id, res)
+            if res == BLOCKED:
+                return None
+            await self._send_pay_offer(tg_id, product)
+        return None
 
     async def _send_pay_offer(self, tg_id: int, product: Product) -> str | None:
         """Оффер: альбом страниц (один раз на человека) → скрины кейса → texts.magnet_offer с одной кнопкой
@@ -1401,9 +1505,23 @@ class Funnel:
                 self.db.log_event(tg_id, key, f"followup_{job['step']}", now)
                 return "sent"
             return "failed"
+        if job["kind"] == "question":
+            return await self._send_pre_question(tg_id, product, now)
         if job["kind"] == "offer":
             if not product.is_on_sale(self.today()):
                 return "skipped"
+            if product.pre_question and self._event_after(tg_id, key, "offer", "question_shown") \
+                    and self.db.has_event(tg_id, key, "question_shown"):
+                return "skipped"   # оффер уже пришёл после вопроса (кнопка в PDF) — страховочный не нужен
+            if product.pre_question and job["step"] == 1:
+                self.db.log_event(tg_id, key, "question_timeout", now)
+                if await self._send_deferred_lead(tg_id, product) == BLOCKED:
+                    return "failed"
+            if product.pre_question and job["step"] == 1 and product.pre_question.timeout_text:
+                res = await self.m.send_text(tg_id, self.pq_text(product.pre_question, product.pre_question.timeout_text))
+                self._send_result(tg_id, res)
+                if res != OK:
+                    return "failed"
             res = await self._send_pay_offer(tg_id, product)
             return "sent" if res == OK else ("skipped" if res is None else "failed")
         if job["kind"] == "upsell_reminder":
@@ -2258,21 +2376,26 @@ class Funnel:
                 f"  Конверсия лид → оплата: {conv}",
             ]
             if p.flow == "gift_offer":
-                # шаги короткой цепочки (20.12.2026): подарок → оффер → нажали «Оплатить» → оплатили; людей
+                # шаги короткой цепочки (20.12.2026): подарок → оффер → нажали «Оплатить» → оплатили; людей.
+                # Тестовые аккаунты bot.stats_exclude в шагах не считаем (Коуч, 21.12.2026).
+                excl = ""
+                if self.catalog.stats_exclude and not include_test:
+                    excl = " AND tg_id NOT IN (" + ",".join(str(int(x)) for x in sorted(self.catalog.stats_exclude)) + ")"
+
                 def step_counts(since: float) -> list[int]:
                     ev = lambda cond: cnt(  # noqa: E731
-                        f"SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND {cond} AND created_at>=?",
-                        (key, since))
+                        f"SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND {cond} AND created_at>=?"
+                        f"{excl}", (key, since))
                     return [ev("event='gift'"), ev("event='offer'"), ev("event LIKE 'pay_click_%'"),
                             cnt(f"SELECT COUNT(DISTINCT tg_id) FROM orders WHERE status='paid' AND product_key=? "
-                                f"AND paid_at>=?{test_filter}", (key, since))]
+                                f"AND paid_at>=?{test_filter}{excl}", (key, since))]
                 all_t, week_t = step_counts(0), step_counts(week)
                 names = ("подарок", "оффер", "нажали «Оплатить»", "оплатили")
                 lines.append("  Шаги (людей, всё время / 7 дней): " + " → ".join(
                     f"{n} {a} / {w}" for n, a, w in zip(names, all_t, week_t)))
                 # По дням запуска (когорта — день подарка): из получивших подарок в этот день сколько дошли дальше
-                gifts = self.db.q("SELECT tg_id, MIN(created_at) t FROM events WHERE product_key=? AND event='gift' "
-                                  "GROUP BY tg_id", (key,))
+                gifts = self.db.q("SELECT tg_id, MIN(created_at) t FROM events WHERE product_key=? AND event='gift'"
+                                  f"{excl} GROUP BY tg_id", (key,))
                 by_day: dict[date, list[int]] = {}
                 for r in gifts:
                     by_day.setdefault(datetime.fromtimestamp(r["t"], self.tz).date(), []).append(r["tg_id"])
@@ -2288,6 +2411,27 @@ class Funnel:
                                  f"{test_filter} AND tg_id IN ({marks})", (key, *ids))
                     offer_d, click_d = reach("event='offer'"), reach("event LIKE 'pay_click_%'")
                     lines.append(f"    {d.strftime('%d.%m')}: {len(ids)} → {offer_d} → {click_d} → {paid_d}")
+                if p.pre_question:
+                    # ставка №1: вопрос показан → нажат (по кнопкам) → оффер → «Оплатить» → оплата; людей
+                    def q_counts(since: float) -> tuple[int, list[int], int, int, int]:
+                        shown_sql = ("SELECT tg_id FROM events WHERE product_key=? AND event='question_shown' "
+                                     f"AND created_at>=?{excl}")
+                        among = lambda cond: cnt(  # noqa: E731
+                            f"SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND {cond} "
+                            f"AND tg_id IN ({shown_sql})", (key, key, since))
+                        shown = cnt(f"SELECT COUNT(DISTINCT tg_id) FROM ({shown_sql})", (key, since))
+                        per = [among(f"event='question_answer_{i}'") for i in range(len(p.pre_question.buttons))]
+                        paid_q = cnt(f"SELECT COUNT(DISTINCT tg_id) FROM orders WHERE status='paid' AND product_key=?"
+                                     f"{test_filter} AND tg_id IN ({shown_sql})", (key, key, since))
+                        return (shown, per, among("event='question_timeout'"), among("event='lead_after_question'"),
+                                among("event='offer'"), among("event LIKE 'pay_click_%'"), paid_q)
+                    for label, since in (("всё время", 0), ("7 дней", week)):
+                        shown, per, silent, pdf_q, off_q, click_q, paid_q = q_counts(since)
+                        btns = ", ".join(f"«{b.label}» {n}" for b, n in zip(p.pre_question.buttons, per))
+                        pdf_part = f" → PDF {pdf_q}" if p.pre_question.gift_prompt else ""
+                        lines.append(f"  Вопрос перед оффером ({label}, людей): показан {shown} → нажали {sum(per)} "
+                                     f"({btns}), промолчали {silent}{pdf_part} → оффер {off_q} → нажали «Оплатить» "
+                                     f"{click_q} → оплатили {paid_q}")
             if p.review_first_n or p.forward_buyer_messages:
                 ev_n = lambda ev: cnt("SELECT COUNT(*) FROM events WHERE product_key=? AND event=?", (key, ev))  # noqa: E731
                 invited = cnt("SELECT COUNT(DISTINCT tg_id) FROM events WHERE product_key=? AND event='review_invited'",

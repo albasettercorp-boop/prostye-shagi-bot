@@ -210,6 +210,16 @@ def build_router(funnel: Funnel) -> Router:
         finally:
             await cb.answer(toast)
 
+    @r.callback_query(F.data.startswith("pq:"))
+    async def on_pre_question(cb: CallbackQuery) -> None:
+        toast = None
+        try:
+            parts = cb.data.split(":")
+            if len(parts) == 3 and parts[2].isdigit():
+                toast = await funnel.pre_answer(cb.from_user.id, parts[1], int(parts[2]), msg_id(cb))
+        finally:
+            await cb.answer(toast)
+
     @r.callback_query(F.data.startswith("stop:"))
     async def on_stop(cb: CallbackQuery) -> None:
         await cb.answer()
