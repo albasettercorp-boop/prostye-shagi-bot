@@ -262,3 +262,26 @@ def messenger():
 @pytest.fixture
 def funnel(settings, catalog, db, messenger, clock):
     return Funnel(settings, catalog, db, messenger, clock=clock)
+
+
+@pytest.fixture(autouse=True)
+def _unpause_shipped(request, monkeypatch):
+    """26.12.2026 plan2027 и slogi в products.yaml на паузе (фокус на гайде). Старые тесты их воронок проверяют
+    код, который остаётся (паузу снимают одной строкой), — поэтому в тестах настоящий каталог грузим без паузы.
+    Паузу саму проверяют tests/test_paused.py (маркер keep_paused)."""
+    if request.node.get_closest_marker("keep_paused"):
+        return
+    orig = getattr(request.module, "load_catalog", None)
+    if orig is None:
+        return
+
+    def load(*a, **kw):
+        cat = orig(*a, **kw)
+        for p in cat.products.values():
+            p.paused = False
+        return cat
+    monkeypatch.setattr(request.module, "load_catalog", load)
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "keep_paused: не снимать паузу продуктов из products.yaml")

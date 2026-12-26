@@ -35,6 +35,8 @@ def check(settings, catalog) -> int:
           f"(bot.start_mode: {catalog.start_mode})")
     for key, p in catalog.products.items():
         mark = "" if p.active else "  [неактивен — отвечает «скоро будет»]"
+        if p.paused:
+            mark = "  [на паузе — отвечает «продажи сейчас закрыты», купившим файл и напоминания как раньше]"
         if p.quiz and p.active:
             mark = (f"  [самотест в боте: {p.quiz.total} вопросов, типы: "
                     f"{', '.join(p.type_by_key(b.type_key).button for b in p.quiz.blocks)}]")
