@@ -708,6 +708,10 @@ class Funnel:
             text = (self.ptext(product, "coming_soon")
                     or self.common("coming_soon", title=product.title)
                     or DEFAULT_COMING_SOON.format(title=product.title))
+        elif product.paused:
+            # пауза — не «закрылись 28 февраля» из текстов продукта, а общая строка «сейчас закрыты»
+            self.db.log_event(tg_id, product.key, "paused_ask", self.now())
+            text = self.common("sale_closed", title=product.title)
         else:
             text = self.ptext(product, "sale_closed") or self.common("sale_closed", title=product.title)
         res = await self.m.send_text(tg_id, text)
@@ -2239,7 +2243,7 @@ class Funnel:
                  f"Ссылка с меткой: {self.s.bot_link}?start=КЛЮЧ-МЕТКА, например ?start=plan2027-r1"]
         for key, p in self.catalog.products.items():
             rows = self._by_source(key, include_test=include_test)
-            if not rows and not p.active:
+            if not rows and (not p.active or p.paused):
                 continue
             lines += ["", f"{p.short} ({key})"]
             lines += [f"  {self._source_line(*r)}" for r in rows] or ["  пока никого"]
@@ -2278,7 +2282,7 @@ class Funnel:
             stops = people("stop_reminders")
             asked = people("coming_soon")
             if not (new or q_start or pay_screen or clicks or paid or stops or asked):
-                if not p.active:
+                if not p.active or p.paused:
                     continue
                 lines += ["", f"{p.short} ({key}) — за день никого"]
                 continue
@@ -2363,6 +2367,9 @@ class Funnel:
             total_rev += rev
             total_rev_w += rev_w
             conv = f"{paid / leads * 100:.1f}%" if leads else "—"
+            if p.paused:
+                lines += ["", f"{p.short} ({key}) — на паузе: лидов {leads}, оплат {paid}"]
+                continue
             if not p.active:
                 state = " [неактивен: отвечаем «скоро будет»]"
             else:

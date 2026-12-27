@@ -570,6 +570,9 @@ class Product:
     bundle: Bundle | None = None
     upsell: Upsell | None = None
     active: bool = True
+    # paused (26.12.2026): продукт скрыт — новых лидов, дожимов и оплат нет, по старой ссылке/слову — common.sale_closed;
+    # купившие получают файл и напоминания как раньше, данные не трогаем. Вернуть — paused: false.
+    paused: bool = False
     in_menu: bool = True
     sale_until: date | None = None
     care: list[CareStep] = field(default_factory=list)
@@ -584,7 +587,7 @@ class Product:
         return words + list(self.extra_code_words.items())
 
     def is_on_sale(self, today: date) -> bool:
-        if not self.active:
+        if not self.active or self.paused:
             return False
         if self.sale_until and today > self.sale_until:
             return False
@@ -1020,6 +1023,7 @@ def load_catalog(path: Path, root: Path = PROJECT_ROOT) -> Catalog:
             bundle=bundle,
             upsell=upsell,
             active=bool(raw.get("active", True)),
+            paused=bool(raw.get("paused", False)),
             in_menu=bool(raw.get("in_menu", True)),
             sale_until=sale_until,
             care=care,
